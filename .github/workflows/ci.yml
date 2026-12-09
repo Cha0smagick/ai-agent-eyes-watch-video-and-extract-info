@@ -7,7 +7,8 @@ on:
   workflow_dispatch:
 
 jobs:
-  test:
+  unit:
+    name: unit (${{ matrix.os }}, py${{ matrix.python }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -22,8 +23,36 @@ jobs:
       - name: Install
         run: |
           python -m pip install -U pip
-          pip install -e ".[dev]"
-      - name: Unit tests
+          pip install -c constraints.txt -e ".[dev]"
+      - name: Logic tests (no ffmpeg, no model, no network)
+        run: pytest -q -m "not integration"
+      - name: CLI runs
+        run: |
+          vidscan --version
+          python -m vidscan --version
+
+  integration:
+    name: integration + model (ubuntu, py3.12)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Cache model and OCR weights
+        uses: actions/cache@v4
+        with:
+          path: ~/.vidscan
+          key: vidscan-models-${{ hashFiles('constraints.txt', 'src/vidscan/core.py') }}
+      - name: Install
+        run: |
+          python -m pip install -U pip
+          pip install -c constraints.txt -e ".[dev]"
+      - name: Full suite (includes ffmpeg + model)
         run: pytest -q
-      - name: CLI smoke
-        run: vidscan --version
+      - name: Self-check (tracker, cuts, model, OCR)
+        run: vidscan --selftest
+      - name: MCP handshake
+        run: python scripts/check_mcp.py

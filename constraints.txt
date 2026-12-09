@@ -1,0 +1,9 @@
+# Versions this project was actually tested against. Used by CI only; users are free
+# to install newer releases (pyproject keeps lower bounds, not upper ones).
+mcp==2.3.0
+rapidocr-onnxruntime==1.4.4
+yt-dlp==2026.8.19
+opencv-python-headless==4.13.0.92
+numpy>=2.0,<3
+pillow>=11,<13
+onnxruntime>=1.20,<2

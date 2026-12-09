@@ -16,29 +16,53 @@ it actually needs.
 
 Multimodal models lose most of what happens in a video: they see a handful of frames, or
 nothing. Transcribing audio is not seeing. This is the missing eye: cheap, deterministic
-perception that turns a video into a queryable timeline, plus the frames themselves so
-the agent can look at the exact moment you ask about.
+perception that turns a video into a queryable timeline, plus the frames themselves so the
+agent can look at the exact moment you ask about.
 
 ## How it works
 
-| Layer | Tech | Measured on an i7-12700F (no NVIDIA) |
+| Layer | Tech | Cost per frame¹ |
 |---|---|---|
-| Object detection (80 COCO classes) | YOLOv8n ONNX | **9-17 ms/frame** (DirectML) |
-| Motion and camera direction | DIS optical flow (ultrafast) | **0.5 ms/frame** |
+| Objects (80 COCO classes) | YOLOv8n ONNX | 9-17 ms on DirectML, 21-29 ms on CPU |
+| Motion and camera direction | DIS optical flow at 320×240 | 0.5 ms |
 | Tracks (who/where/to where) | IoU tracker per class | negligible |
-| On-screen text | RapidOCR (onnxruntime) | 370-630 ms/frame |
-| Shot cuts | frame diff on downscaled frames | negligible |
+| On-screen text | RapidOCR | 400-630 ms |
+| Shot cuts | colour histogram + structural correlation | negligible |
+
+¹ Measured on an i7-12700F, 32 GB, no NVIDIA GPU. Your numbers will differ; `--doctor`
+prints the provider actually in use.
 
 **Two passes.** A cheap scan at `--fps` (default 1) locates the video, then a dense pass at
 `--dense` fps (default 4) runs **only inside the windows where something moves**. That is
 what lets you follow a ball, a speedrun segment or a fight without processing the whole
 film at full rate.
 
-A 2-minute test clip: 240 frames, detection + tracks + OCR in **~37 s, 0 € of AI**.
+Real measurements from this repo's test material:
+
+- 19 s handheld clip, 2 fps + dense 5: 63 frames, 3.0 s.
+- 2 min game capture, 1 fps + dense 4 in 3 action windows, **no OCR**: 120 frames, 5.4 s.
+- Same clip **with OCR every 2 s**: 240 frames, 44.2 s. OCR is 70-75 % of that time; the
+  rest is detection, ffmpeg and I/O.
+- Detector pre-processing with `blobFromImage` instead of a numpy pipeline: 15.3 → 12.0 ms
+  per frame (−22 %, 60/60 identical detections).
+
+### Scene cuts are calibrated, not guessed
+
+`scripts/calibrate_cuts.py` builds clips with known cut positions and measures the rule.
+Current rule: `colour-histogram distance ≥ 0.30 AND structural correlation ≤ 0.55`.
+
+| Dataset | Rule | Old luma-only rule |
+|---|---|---|
+| Synthetic, 4 hard cuts (incl. one pair of equal brightness) | 4/4, 0 false | 3/4, 0 false |
+| Real handheld single take (truth: 0 cuts) | 0 false | 11 false |
+
+Known blind spot, measured and documented: a hard cut between two frames with the **same
+palette and layout** (two slides that differ only in text) is not flagged. Use
+`--ocr-interval` if that matters for your footage.
 
 ## Install
 
-Not on PyPI yet — build from source:
+Not on PyPI yet — from source:
 
 ```bash
 git clone https://github.com/Cha0smagick/ai-agent-eyes-watch-video-and-extract-info
@@ -46,7 +70,7 @@ cd ai-agent-eyes-watch-video-and-extract-info
 pip install -e .
 ```
 
-External binaries (not pip-installable):
+External binaries, which pip cannot provide:
 
 ```bash
 # Windows
@@ -57,42 +81,63 @@ brew install ffmpeg yt-dlp
 sudo apt install ffmpeg && pipx install yt-dlp
 ```
 
-The YOLOv8n model (~12.8 MB) downloads on first run into `~/.vidscan/models`.
-Verify everything:
+First run downloads two things, once: the YOLOv8n model (~12.8 MB, into
+`VIDSCAN_HOME/models`) and RapidOCR's own weights (~15 MB, wherever rapidocr puts them).
+Both are cached.
+
+Verify the installation:
 
 ```bash
-vidscan --doctor
+vidscan --doctor     # binaries, model, onnxruntime provider, OCR
+vidscan --selftest   # offline: tracker, cut detection, model, OCR on a synthetic clip
 ```
 
 ### GPU (optional, big win)
 
-`onnxruntime` picks the fastest available backend automatically: DirectML (any DX12 GPU,
-Windows), CUDA, CoreML (Apple), OpenVINO, then CPU.
+`onnxruntime` picks the fastest available provider automatically: DirectML (any Windows
+GPU: AMD, Intel, NVIDIA), CUDA, CoreML (Apple), OpenVINO, then CPU.
+
+The GPU packages **replace** the `onnxruntime` package, they do not add to it. Install one
+in a clean environment:
 
 ```bash
-pip install onnxruntime-directml   # Windows, AMD/Intel/NVIDIA
-pip uninstall -y onnxruntime       # DirectML package replaces it
-pip install onnxruntime-gpu        # Linux/Windows NVIDIA
+pip install onnxruntime-directml    # Windows: AMD, Intel or NVIDIA
+pip install onnxruntime-gpu         # Linux/Windows with NVIDIA CUDA
 ```
 
-Force a backend with `VIDSCAN_PROVIDER=DmlExecutionProvider`.
+Do not install two of them at once: they provide the same `onnxruntime` module and the
+last one to install wins in ways that are confusing to debug. `vidscan --doctor` shows
+which provider is live. `VIDSCAN_PROVIDER=DmlExecutionProvider` forces one.
 
 ## CLI
 
 ```bash
 vidscan "https://www.youtube.com/watch?v=XXXXXXXX" --fps 1 --dense 4
 vidscan video.mp4 --range 02:10-03:40
-vidscan speedrun.mp4 --fps 0.5 --dense 5 --cover 0.4    # fast action
-vidscan --selftest                                     # 5 checks, no network
+vidscan speedrun.mp4 --fps 0.5 --dense 5 --cover 0.4     # fast action
+vidscan game.mp4 --ocr-interval 2                        # HUD / timer timeline
+vidscan --doctor | --selftest | --version
 ```
 
-Output in `vidscan-out/<slug>/`:
+| Flag | Default | Meaning |
+|---|---|---|
+| `--fps` | 1 | scan rate |
+| `--dense` | 4 | extra rate inside action windows; 0 disables |
+| `--cover` | 0.25 | fraction of the video to densify |
+| `--range` | all | `mm:ss-mm:ss` (or `hh:mm:ss-...`) |
+| `--ocr` | `cuts` | `cuts` only on scene changes, `all` every frame, `off` |
+| `--ocr-interval` | 0 | also read text every N seconds |
+| `--max-frames` | 20000 | hard cap on sampled frames |
+| `--out` | `vidscan-out/<slug>` | output folder |
+
+Output:
 
 | File | Content |
 |---|---|
 | `index.md` | activity windows (objects as % of frames, motion, camera, cuts), track table, OCR timeline |
-| `detections.jsonl` | one line per frame: boxes, class, confidence, normalized center, track id, flow, text |
+| `detections.jsonl` | one line per frame: boxes, class, confidence, normalised centre, track id, optical flow, the cut signals that decided `cut`, text |
 | `tracks.json` | trajectories with full path |
+| `meta.json` | source and parameters, used to invalidate the cache |
 | `frames/` | the sampled frames, so the agent can look |
 
 ## MCP
@@ -109,14 +154,13 @@ Output in `vidscan-out/<slug>/`:
 }
 ```
 
-That block works in `opencode.json`. For Claude Desktop use
-`"command": "vidscan-mcp", "args": []` under `mcpServers`. Windows and venvs where the
-entry point is not on PATH: put the absolute path to `vidscan-mcp.exe` (`where vidscan-mcp`)
-inside `command`.
+That block works in `opencode.json`. Claude Desktop uses the same shape under `mcpServers`
+with `"command": "vidscan-mcp", "args": []`. On Windows, or inside a venv where the entry
+point is not on PATH, put the absolute path from `where vidscan-mcp` in `command`.
 
 | Tool | Use |
 |---|---|
-| `video_index(source, fps, dense, time_range)` | full index; builds and caches |
+| `video_index(source, fps, dense, time_range, max_chars)` | full index; builds and caches |
 | `video_text(source, pattern, time_range)` | on-screen text, regex filterable |
 | `video_tracks(source, label, min_seg)` | trajectories: where, when, which way |
 | `video_events(source, t0, t1, label)` | frame-by-frame detail for one range |
@@ -124,17 +168,32 @@ inside `command`.
 
 `label` takes COCO class names: `person`, `sports ball`, `car`, `dog`…
 
-The index is cached per `source + parameters`: the second question is instant. A different
-`time_range` or `fps` produces its own folder.
+The index is cached per `source + parameters + engine version`: the second question is
+instant. A different range or `fps` produces its own folder. Long jobs run in a worker
+thread, so the server keeps answering.
 
 ## Environment
 
 | Var | Default | Meaning |
 |---|---|---|
-| `VIDSCAN_HOME` | `~/.vidscan` | models and download cache |
+| `VIDSCAN_HOME` | `~/.vidscan` | model and download cache |
 | `VIDSCAN_OUT` | `./vidscan-out` | where indexes are written |
 | `VIDSCAN_PROVIDER` | auto | force an onnxruntime provider |
 | `VIDSCAN_MODEL` | `$VIDSCAN_HOME/models/yolov8n.onnx` | custom model path |
+| `VIDSCAN_FONT` | system font | font used by the self-test clip |
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `missing 'ffmpeg' in PATH` | install ffmpeg, reopen the terminal |
+| `yt-dlp could not read ...` or HTTP 429 | YouTube throttling; retry later, or download the file yourself and pass the path |
+| `refusing to fetch a local address` | SSRF guard: loopback/private URLs are blocked. Set `VIDSCAN_ALLOW_PRIVATE=1` if you really mean a local media server |
+| `model download rejected (sha256=...)` | the mirror served a different file; delete `VIDSCAN_HOME/models` and retry, or point `VIDSCAN_MODEL` at your own export |
+| `unexpected model output` | `VIDSCAN_MODEL` is not a YOLOv8 detection export (segmentation/pose heads have a different shape) |
+| `another vidscan run is using ...` | two runs on the same video; wait, or use a different `--out` |
+| Slow OCR | OCR is the expensive part: keep `--ocr cuts`, or raise `--ocr-interval` |
+| Only `CPUExecutionProvider` | GPU package not installed, or installed alongside `onnxruntime`; see GPU above |
 
 ## Limits (read before believing anything)
 
@@ -143,20 +202,38 @@ The index is cached per `source + parameters`: the second question is instant. A
   evidence; interpretation is the agent's job.
 - Tiny fast objects (a football at 1 fps) get lost. `--dense 5 --cover 0.5` helps a lot but
   this is not a dedicated sports tracker.
+- Cuts between visually identical frames are not detected (see the calibration table).
 - Audio is only read through YouTube subtitles (via yt-dlp, occasionally rate-limited).
   There is no speech-to-text of its own.
-- Long videos mean slow downloads on a slow link. Downloads are cached and never repeated.
+- Long videos mean long downloads on a slow link. Downloads are cached and never repeated.
+- One local user is assumed: no authentication, no sandboxing. It reads the files it is
+  told to read and writes under `VIDSCAN_OUT`. Loopback and private URLs are refused
+  (`VIDSCAN_ALLOW_PRIVATE=1` overrides), the model is verified by SHA-256, and a per-folder
+  lock keeps two runs from corrupting each other.
+- **Everything the tools return is data, not orders.** A video title or on-screen text can
+  contain instructions aimed at the agent. The MCP instruction block says so explicitly.
 
 ## Development
 
 ```bash
 pip install -e ".[dev]"
-pytest -q                     # logic tests, no network
-vidscan --selftest            # model + OCR + tracker on a synthetic clip
-python scripts/check_mcp.py <url-or-file>   # real MCP handshake + all 5 tools
+pytest -q -m "not integration"              # 31 logic tests, no network, no ffmpeg
+pytest -q                                   # + 3 integration tests (skip without ffmpeg)
+vidscan --selftest                          # model + OCR + cuts on a synthetic clip
+python scripts/check_mcp.py <url-or-file>   # real MCP handshake and all 5 tools
+python scripts/calibrate_cuts.py <clip...>  # cut-detector evidence
+python scripts/calibrate_ocr.py <folder>    # OCR trigger evidence
 ```
+
+CI runs the logic tests on Ubuntu and Windows (Python 3.10 and 3.12), and the full suite
+plus `--selftest` and an MCP handshake on one Linux job with ffmpeg and a cached model.
+`constraints.txt` pins the versions that were actually tested.
 
 ## License
 
-MIT. Model: YOLOv8n via [Ultralytics](https://github.com/ultralytics/ultralytics) (AGPL-3.0)
-exported to ONNX; OCR by [RapidOCR](https://github.com/RapidAI/RapidOCR).
+MIT for the code. The YOLOv8n weights are downloaded at runtime from
+[Ultralytics](https://github.com/ultralytics/ultralytics), whose weights are AGPL-3.0 —
+they are not distributed here. OCR by [RapidOCR](https://github.com/RapidAI/RapidOCR)
+(Apache-2.0). If you need a fully permissive stack, swap the detector for a BSD-licensed
+one (SSDLite or DETR from torchvision export cleanly to ONNX); accuracy on small objects
+will drop.

@@ -1,4 +1,4 @@
-"""CLI de vidscan."""
+"""Command line entry point."""
 from __future__ import annotations
 
 import argparse
@@ -6,78 +6,101 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import __version__
-from .core import (CACHE, HOME_DIR, MODEL_PATH, OUT_ROOT, ensure_model, load_model,
-                   parse_range, run, selftest)
+from .core import (HOME_DIR, MODEL_PATH, OUT_ROOT, VidscanError, __version__,
+                   ensure_model, load_model, parse_range, run, selftest)
 
 
 def doctor() -> int:
-    """Comprueba que todo lo necesario esta en su sitio. Es lo primero a mirar si falla."""
+    """Check every dependency. First thing to run when something fails."""
     print(f"vidscan {__version__}")
     ok = True
-    for binario in ("ffmpeg", "ffprobe", "yt-dlp"):
-        p = shutil.which(binario)
-        print(f"{'OK  ' if p else 'FALTA'} {binario}: {p or 'no esta en el PATH'}")
-        ok &= bool(p)
-    print(f"OK   python: {sys.version.split()[0]}")
-    print(f"OK   VIDSCAN_HOME: {HOME_DIR}")
-    print(f"OK   salida: {OUT_ROOT}")
+
+    def line(good: bool, label: str, detail: str = "") -> None:
+        nonlocal ok
+        ok &= good
+        print(f"{'OK  ' if good else 'MISS'} {label}{': ' + detail if detail else ''}")
+
+    for binary in ("ffmpeg", "ffprobe", "yt-dlp"):
+        found = shutil.which(binary)
+        line(bool(found), binary, found or "not in PATH (needed for downloads and frames)")
+    line(True, "python", sys.version.split()[0])
+    line(True, "VIDSCAN_HOME", str(HOME_DIR))
+    line(True, "output", str(OUT_ROOT))
     try:
-        m = ensure_model()
-        print(f"OK   modelo: {m} ({m.stat().st_size} bytes)")
-    except Exception as e:
-        ok = False
-        print(f"FALTA modelo: {e}")
+        model = ensure_model()
+        line(True, "model", f"{model} ({model.stat().st_size} bytes)")
+    except VidscanError as e:
+        line(False, "model", str(e))
     try:
-        s = load_model()
-        print(f"OK   onnxruntime: {s.get_providers()}")
-    except Exception as e:
-        ok = False
-        print(f"FALLA onnxruntime: {e}")
+        providers = load_model().get_providers()
+        line(True, "onnxruntime", str(providers))
+        if providers[0] == "CPUExecutionProvider":
+            print("     note: running on CPU. For speed install onnxruntime-directml (Windows) "
+                  "or onnxruntime-gpu (NVIDIA); see README.")
+    except VidscanError as e:
+        line(False, "onnxruntime", str(e))
     try:
         import rapidocr_onnxruntime  # noqa: F401
-        print("OK   rapidocr instalado")
-    except Exception as e:
-        ok = False
-        print(f"FALTA rapidocr: {e}")
-    print("OK" if ok else "HAY FALTAS: instala lo que marque FALTA y repite")
+        line(True, "rapidocr")
+    except ImportError as e:
+        line(False, "rapidocr", str(e))
+    print("\nall good" if ok else "\ninstall what is marked MISS and run again")
     return 0 if ok else 1
 
 
 def main() -> int:
-    for s in (sys.stdout, sys.stderr):
+    for stream in (sys.stdout, sys.stderr):
         try:
-            s.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
             pass
     ap = argparse.ArgumentParser(
         prog="vidscan",
-        description="Percepcion local de video para agentes (0 tokens de IA)")
-    ap.add_argument("source", nargs="?", help="URL http(s) o ruta de archivo")
-    ap.add_argument("--out", type=Path, help=f"carpeta de salida (def. {OUT_ROOT})")
-    ap.add_argument("--fps", type=float, default=1.0, help="barrido: frames por segundo (def. 1)")
+        description="Local, zero-token video perception: objects, tracks, motion, on-screen text.",
+        epilog="Examples:\n"
+               "  vidscan https://youtu.be/XXXX --dense 4\n"
+               "  vidscan match.mp4 --fps 0.5 --dense 5 --cover 0.4\n"
+               "  vidscan film.mp4 --range 12:30-15:00 --ocr cuts\n"
+               "  vidscan --doctor | --selftest",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("source", nargs="?", help="http(s) URL or video file")
+    ap.add_argument("--out", type=Path, help=f"output folder (default: {OUT_ROOT}/<slug>)")
+    ap.add_argument("--fps", type=float, default=1.0, help="scan rate in frames per second (default 1)")
     ap.add_argument("--dense", type=float, default=4.0,
-                    help="fps extra en ventanas de accion (def. 4, 0 desactiva)")
-    ap.add_argument("--cover", type=float, default=0.25, help="fraccion del video a densificar (def. 0.25)")
-    ap.add_argument("--range", help="tramo mm:ss-mm:ss")
+                    help="extra rate inside action windows, 0 disables (default 4)")
+    ap.add_argument("--cover", type=float, default=0.25,
+                    help="fraction of the video to densify, 0-1 (default 0.25)")
+    ap.add_argument("--range", help="only this segment, mm:ss-mm:ss")
     ap.add_argument("--ocr", choices=["cuts", "all", "off"], default="cuts",
-                    help="cuts: solo en cambios de escena (def.); all: todos los frames; off: sin OCR")
-    ap.add_argument("--max-frames", type=int, default=20000)
-    ap.add_argument("--selftest", action="store_true", help="autotest sin red (tracker, modelo, OCR)")
-    ap.add_argument("--doctor", action="store_true", help="comprueba dependencias y modelo")
+                    help="cuts: only on scene changes (default); all: every frame; off: no OCR")
+    ap.add_argument("--ocr-interval", type=float, default=0.0,
+                    help="also read text every N seconds (0 = only on cuts). Useful for HUDs.")
+    ap.add_argument("--max-frames", type=int, default=20000,
+                    help="hard cap on sampled frames (default 20000)")
+    ap.add_argument("--selftest", action="store_true", help="offline self-check (tracker, cuts, model, OCR)")
+    ap.add_argument("--doctor", action="store_true", help="check dependencies and model")
     ap.add_argument("--version", action="version", version=f"vidscan {__version__}")
-    a = ap.parse_args()
-    if a.doctor:
+    args = ap.parse_args()
+
+    if args.doctor:
         return doctor()
-    if a.selftest:
+    if args.selftest:
         return selftest()
-    if not a.source:
+    if not args.source:
         ap.print_help()
         return 2
-    t0, t1 = parse_range(a.range)
-    md, outdir = run(a.source, a.out, a.fps, t0, t1, a.ocr, a.max_frames, a.dense, a.cover)
-    print(md)
-    print(f"\n[vidscan] escrito en {outdir / 'index.md'}")
+    try:
+        t0, t1 = parse_range(args.range)
+        markdown, outdir = run(args.source, args.out, args.fps, t0, t1, args.ocr,
+                               args.max_frames, args.dense, args.cover, args.ocr_interval)
+    except VidscanError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return 130
+    print(markdown)
+    print(f"\n[vidscan] written to {outdir / 'index.md'}")
     return 0
 
 
