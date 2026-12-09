@@ -40,13 +40,18 @@ MODEL_URL = "https://huggingface.co/kshitijjjjjjjjjjjjjjjj/yolov8n-coco-onnx/res
 MODEL_BYTES = 12_851_145  # published size; a cheap integrity check
 MODEL_SHA256 = "013a98f3bc0264a3d793ef29ccbd178ceb0bbb86bc12ff3510273ce85b1c4526"
 
-COCO = ("person bicycle car motorcycle airplane bus train truck boat traffic light fire hydrant "
-        "stop sign parking meter bench bird cat dog horse sheep cow elephant bear zebra giraffe "
-        "backpack umbrella handbag tie suitcase frisbee skis snowboard sports ball kite baseball bat "
-        "baseball glove skateboard surfboard tennis racket bottle wine glass cup fork knife spoon bowl "
-        "banana apple sandwich orange broccoli carrot hot dog pizza donut cake chair couch potted plant "
-        "bed dining table toilet tv laptop mouse remote keyboard cell phone microwave oven toaster sink "
-        "refrigerator book clock vase scissors teddy bear hair drier toothbrush").split()
+COCO = ("person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck",
+        "boat", "traffic light", "fire hydrant", "stop sign", "parking meter", "bench",
+        "bird", "cat", "dog", "horse", "sheep", "cow", "elephant", "bear", "zebra",
+        "giraffe", "backpack", "umbrella", "handbag", "tie", "suitcase", "frisbee", "skis",
+        "snowboard", "sports ball", "kite", "baseball bat", "baseball glove", "skateboard",
+        "surfboard", "tennis racket", "bottle", "wine glass", "cup", "fork", "knife",
+        "spoon", "bowl", "banana", "apple", "sandwich", "orange", "broccoli", "carrot",
+        "hot dog", "pizza", "donut", "cake", "chair", "couch", "potted plant", "bed",
+        "dining table", "toilet", "tv", "laptop", "mouse", "remote", "keyboard",
+        "cell phone", "microwave", "oven", "toaster", "sink", "refrigerator", "book",
+        "clock", "vase", "scissors", "teddy bear", "hair drier", "toothbrush")
+assert len(COCO) == 80, f"COCO must be the model's 80 class names, got {len(COCO)}"
 
 # Calibrated on a synthetic clip with known cuts, a handheld single take and a game
 # capture (see scripts/calibrate_cuts.py): 4/4 hard cuts, 0 false positives on jitter.
@@ -300,8 +305,12 @@ def _letterbox(img: np.ndarray, size: int = 640):
 
 
 def detect(sess: ort.InferenceSession, img: np.ndarray, conf: float = DET_CONF,
-           iou: float = 0.45) -> list[dict]:
-    """YOLOv8n decode + NMS on one BGR frame. Coordinates normalised to 0..1."""
+           iou: float = 0.45, conf_by_class: dict[int, float] | None = None) -> list[dict]:
+    """YOLOv8n decode + NMS on one BGR frame. Coordinates normalised to 0..1.
+
+    ``conf_by_class`` loosens the threshold for one class without letting the rest of
+    the detection get noisier (a skateboard scores low but is unambiguous in context).
+    """
     lb, r, px, py = _letterbox(img)
     # blobFromImage is ~22% faster than doing astype/transpose/divide in numpy (measured)
     blob = cv2.dnn.blobFromImage(lb, 1 / 255.0, (lb.shape[1], lb.shape[0]), swapRB=True, crop=False)
@@ -314,6 +323,11 @@ def detect(sess: ort.InferenceSession, img: np.ndarray, conf: float = DET_CONF,
     classes = scores.argmax(1)
     top = scores.max(1)
     keep = top > conf
+    if conf_by_class:
+        floor = np.full(top.shape, conf, np.float32)
+        for cls_id, cls_conf in conf_by_class.items():
+            floor[classes == cls_id] = cls_conf
+        keep = top > floor
     if not keep.any():
         return []
     box, cls, score = out[keep, :4], classes[keep], top[keep]
@@ -339,6 +353,32 @@ def detect(sess: ort.InferenceSession, img: np.ndarray, conf: float = DET_CONF,
                      "cy": round(float((y1 + y2) / 2 / h), 4),
                      "area": round(float((x2 - x1) * (y2 - y1) / (w * h)), 4)})
     return dets
+
+
+def detect_roi(sess: ort.InferenceSession, img: np.ndarray, box: list[float],
+               conf: float = DET_CONF, iou: float = 0.45, pad: float = 0.15,
+               conf_by_class: dict[int, float] | None = None) -> list[dict]:
+    """Detect inside a crop of the frame, then map the boxes back to full-frame units.
+
+    The export has a fixed 640 input, so the only way to see a 50 px skateboard is to
+    give the model the skater's own pixels instead of the whole broadcast frame.
+    """
+    h, w = img.shape[:2]
+    x1, y1, x2, y2 = box
+    bw, bh = max(1.0, x2 - x1), max(1.0, y2 - y1)
+    cx1, cx2 = int(max(0, x1 - pad * bw)), int(min(w, x2 + pad * bw))
+    cy1, cy2 = int(max(0, y1 - pad * bh)), int(min(h, y2 + pad * bh))
+    if cx2 - cx1 < 24 or cy2 - cy1 < 24:
+        return []
+    out = []
+    for d in detect(sess, img[cy1:cy2, cx1:cx2], conf, iou, conf_by_class):
+        bx1, by1, bx2, by2 = d["box"]
+        bx1, bx2 = bx1 + cx1, bx2 + cx1
+        by1, by2 = by1 + cy1, by2 + cy1
+        out.append({**d, "box": [round(bx1, 1), round(by1, 1), round(bx2, 1), round(by2, 1)],
+                    "cx": round((bx1 + bx2) / 2 / w, 4), "cy": round((by1 + by2) / 2 / h, 4),
+                    "area": round((bx2 - bx1) * (by2 - by1) / (w * h), 4)})
+    return out
 
 
 def iou(a: list[float], b: list[float]) -> float:

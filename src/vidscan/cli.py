@@ -127,7 +127,7 @@ def main() -> int:
                     print("error: --teach expects TRICK@mm:ss (e.g. kickflip@12.4)", file=sys.stderr)
                     return 2
                 label = (m.group(1), secs(m.group(2)))
-            report, outdir = run_skate(args.source, teach_label=label, log=print)
+            report, outdir = run_skate(args.source, teach_label=label, out=args.out, log=print)
             print(report)
             print(f"\n[skate] written to {outdir / 'skate.md'}")
             return 0

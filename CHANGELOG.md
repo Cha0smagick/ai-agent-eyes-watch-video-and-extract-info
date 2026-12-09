@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased — calibrating the skate eyes
+
+Measured on a 14-minute SLS finals broadcast (1280×590, static and handheld cameras): the
+profile reported **313 attempts where the night had 63**, and every class name above index 8
+was wrong.
+
+**Fixed**
+- `COCO` was built with `"…".split()`, so two-word names became two entries: 95 labels for 80
+  classes. Everything from `traffic light` on was offset — a giraffe was reported as `cow`,
+  and the skateboard (`36`) as `sports`. Now the canonical 80-name tuple, with an `assert`.
+- `_pick_board` compared a pixel `y` divided by 1000 against a normalised `cy`, so it chose
+  the board by confidence instead of by proximity to the feet.
+- `--out` was ignored by `--skate`; the report always landed in `~/.vidscan/out`.
+
+**Changed**
+- The board is detected on the strip under the skater's feet, at native pixels (the export's
+  input is a fixed 640), merged with the full-frame pass; a long `sports ball` box counts as
+  the board. Per-class thresholds: board from 0.15, the rest from 0.30.
+- Camera drift between frames is subtracted before measuring, and the accumulated shift is
+  clamped: a tilt was being read as a jump.
+- An attempt now needs evidence: the board left the ground by 0.15 frame heights, or (wide
+  shot, board under 30% coverage) the feet cleared half a body height, with air time between
+  0.25 s and 1.5 s. The old fallback that used the box bottom as the feet when no ankle was
+  visible is gone: that jitter invented most of the false attempts.
+- The report keeps every other class: a table of what else was detected, with real names.
+  Nothing is thrown away; it just does not feed the attempt maths.
+
+**Measured result**: 313 → 67 attempts (83 with the wide-shot fallback). On the 10 tricks the
+broadcast names on screen, 5 have an attempt within a few seconds. The last third of the
+video still yields none: with a camera that follows the skater vertically, the feet do not
+move in frame, and the profile has no ground reference to measure against. That is the next
+piece of work, not a tuning knob.
+
 ## 0.5.0 — skate profile: attempts, not tracks
 
 A generic detector on skate footage produced ~1000 two-frame tracks, read the board as

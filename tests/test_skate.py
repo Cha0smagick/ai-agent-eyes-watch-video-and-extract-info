@@ -104,13 +104,23 @@ def test_pick_board_prefers_the_one_under_the_feet():
             "box": [100, 760, 200, 800], "area": 0.01}
     far = {"cls": sk.SKATEBOARD, "cy": 0.10, "cx": 0.5, "conf": 0.9,
            "box": [100, 20, 200, 80], "area": 0.01}
-    assert sk._pick_board([far, near], person) is near
+    assert sk._pick_board([far, near], person, 1000) is near
 
 
-def test_report_warns_when_the_board_is_missing():
+def test_pick_board_accepts_a_long_sports_ball_but_not_a_round_one():
+    person = {"box": [100, 100, 200, 800], "conf": 0.9}
+    board_as_ball = {"cls": sk.SPORTS_BALL, "cy": 0.80, "cx": 0.5, "conf": 0.5,
+                     "box": [100, 770, 220, 800], "area": 0.01}
+    round_ball = {"cls": sk.SPORTS_BALL, "cy": 0.60, "cx": 0.5, "conf": 0.9,
+                  "box": [140, 590, 170, 620], "area": 0.001}
+    assert sk._pick_board([round_ball, board_as_ball], person, 1000) is board_as_ball
+    assert sk._pick_board([round_ball], person, 1000) is None
+
+
+def test_report_keeps_the_giraffe_and_warns_when_the_board_is_missing():
     info = {"duration": 60.0, "width": 1280, "height": 720}
-    md = sk._report("clip", "src", info, 10.0, 600, 590, 60, 12, 400,
-                    ["sports ball", "dog", "bear"], [], [])
+    md = sk._report("clip", "src", info, 10.0, 600, 590, 60, 12,
+                    {"sports ball": 300, "giraffe": 7, "dog": 3}, [], [])
     assert "board 10%" in md
-    assert "sports ball, dog, bear" in md
+    assert "giraffe" in md and "| 7 |" in md
     assert "less than a quarter" in md

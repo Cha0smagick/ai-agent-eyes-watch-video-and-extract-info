@@ -21,7 +21,7 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
-from .core import (HOME_DIR, VidscanError, _write, detect, hhmmss, load_model,
+from .core import (HOME_DIR, VidscanError, _write, detect, detect_roi, hhmmss, load_model,
                    _letterbox, probe, resolve)
 
 POSE_URL = "https://huggingface.co/Xenova/yolov8n-pose/resolve/main/onnx/model.onnx"
@@ -29,6 +29,7 @@ POSE_BYTES = 13_484_153
 POSE_SHA256 = "04f6d2416266f2ab"
 
 SKATEBOARD = 36  # COCO class index
+SPORTS_BALL = 32  # what the model says when it half-sees the board
 PERSON = 0
 WHITELIST = {PERSON, SKATEBOARD}
 
@@ -41,8 +42,11 @@ ATTEMPTS_FILE = "attempts.json"
 LABELS_FILE = "labels.jsonl"
 REPORT_FILE = "skate.md"
 MIN_TRACK_FRAMES = 4  # below this, a "track" is detector noise
-AIR_RISE = 0.02       # frame heights the feet or the board must rise to count as air
+BOARD_CONF = 0.15     # the board scores low through motion blur; context disambiguates it
+AIR_RISE = 0.04       # frame heights the feet or the board must rise to count as air
 AIR_MIN_S = 0.25      # a real ollie lasts >0.3 s; anything shorter is a blob of frames
+AIR_MAX_S = 1.5       # nobody stays airborne for two seconds on flatground
+BOARD_RISE_MIN = 0.15 # no board leaving the ground, no trick: it was the camera moving
 
 
 def ensure_pose_model() -> Path:
@@ -114,14 +118,22 @@ def _pick_person(people: list[dict], h: int) -> dict | None:
     return max(people, key=lambda p: (p["box"][3] - p["box"][1]) * p["conf"])
 
 
-def _pick_board(dets: list[dict], person: dict | None) -> dict | None:
-    boards = [d for d in dets if d["cls"] == SKATEBOARD]
+def _pick_board(dets: list[dict], person: dict | None, h: int) -> dict | None:
+    boards = [d for d in dets if d["cls"] == SKATEBOARD or _long_ball(d)]
     if not boards:
         return None
     if person is None:
         return max(boards, key=lambda d: d["conf"])
-    feet_y = person["box"][3] / 1000.0
-    return min(boards, key=lambda d: abs(d["cy"] - feet_y) + max(0.0, d["conf"] * -1.0))
+    # d["cy"] is normalised; the person box is in pixels. Comparing them without
+    # dividing was picking boards by confidence alone.
+    feet_y = person["box"][3] / h
+    return min(boards, key=lambda d: abs(d["cy"] - feet_y) - 0.2 * d["conf"])
+
+
+def _long_ball(d: dict) -> bool:
+    """A 'sports ball' with a long box is the board, misread: it is never round."""
+    x1, y1, x2, y2 = d["box"]
+    return d["cls"] == SPORTS_BALL and max(1.0, x2 - x1) / max(1.0, y2 - y1) >= 2.0
 
 
 def _kpt(person: dict, idx: int) -> tuple[float, float, float] | None:
@@ -140,7 +152,10 @@ def frame_features(t: float, person: dict | None, board: dict | None, w: int, h:
         ankles = [p for p in (_kpt(person, L_ANKLE), _kpt(person, R_ANKLE)) if p]
         hips = [p for p in (_kpt(person, L_HIP), _kpt(person, R_HIP)) if p]
         shoulders = [p for p in (_kpt(person, L_SHOULDER), _kpt(person, R_SHOULDER)) if p]
-        row["feet"] = float(np.mean([a[1] for a in ankles])) / h if ankles else y2 / h
+        # No ankle, no air signal: the box bottom jitters with the pose and invented
+        # most of the false attempts.
+        if ankles:
+            row["feet"] = float(np.mean([a[1] for a in ankles])) / h
         row["hip"] = float(np.mean([p[1] for p in hips])) / h if hips else None
         row["lean"] = (float(np.mean([p[0] for p in shoulders])) / w
                        - float(np.mean([p[0] for p in hips])) / w) if (shoulders and hips) else 0.0
@@ -187,7 +202,12 @@ def segment(features: list[dict], fps: float) -> list[dict]:
             if (run[-1] - run[0] + 1) / fps >= AIR_MIN_S:
                 attempts.append(_measure(features, run, base_feet, base_board, fps))
             run = []
-    return [a for a in attempts if a is not None]
+    return [a for a in attempts if a is not None
+            and AIR_MIN_S <= a["air_s"] <= AIR_MAX_S
+            and (a["board_rise"] >= BOARD_RISE_MIN
+                 # Wide shot: the board is a few pixels and the detector loses it. There
+                 # the feet are the only witness, and a pop of half a body is a real jump.
+                 or (a["pop"] >= 0.5 and a.get("board_seen", 0) < 0.3))]
 
 
 def _measure(features: list[dict], run: list[int], base_feet, base_board, fps: float) -> dict | None:
@@ -306,7 +326,7 @@ def predict(attempts: list[dict], k: int = 3, min_examples: int = 4) -> list[dic
 
 
 def run_skate(source: str, fps: float = 10.0, max_frames: int = 6000,
-              teach_label: tuple[str, float] | None = None,
+              teach_label: tuple[str, float] | None = None, out: Path | None = None,
               log=None) -> tuple[str, Path]:
     """Analyse a skate video: attempts with measurements, plus learned trick names."""
     if log is None:
@@ -315,7 +335,7 @@ def run_skate(source: str, fps: float = 10.0, max_frames: int = 6000,
     path, title, _ = resolve(source, log)
     from .core import outdir_for, resolve_params
     params = resolve_params({"fps": fps, "dense": 0.0, "ocr": "off", "max_frames": max_frames})
-    outdir = outdir_for(title, path, 0.0, None, params)
+    outdir = Path(out) if out else outdir_for(title, path, 0.0, None, params)
     outdir.mkdir(parents=True, exist_ok=True)
 
     info = probe(path)
@@ -331,30 +351,51 @@ def run_skate(source: str, fps: float = 10.0, max_frames: int = 6000,
 
     det_sess, pose_sess = load_model(), load_pose_model()
     from .core import COCO, imread_bgr
-    features, raw_tracks, discarded = [], 0, 0
-    discarded_names: set[str] = set()
+    features, raw_tracks = [], 0
+    other: dict[str, int] = {}
     started = time.time()
+    prev_gray = None
+    shift_y = 0.0  # accumulated camera drift, in frame heights
     for i, f in enumerate(files):
         img = imread_bgr(f)
         if img is None:
             continue
         h, w = img.shape[:2]
         t = (i + 0.5) / fps
-        all_dets = detect(det_sess, img)
-        dets = [d for d in all_dets if d["cls"] in WHITELIST]
+        all_dets = detect(det_sess, img, conf_by_class={SKATEBOARD: BOARD_CONF})
         for d in all_dets:
             if d["cls"] not in WHITELIST:
-                discarded += 1
-                discarded_names.add(COCO[d["cls"]] if d["cls"] < len(COCO) else str(d["cls"]))
-        raw_tracks += len(dets)
+                name = COCO[d["cls"]] if d["cls"] < len(COCO) else str(d["cls"])
+                other[name] = other.get(name, 0) + 1
         people = pose(pose_sess, img)
         person = _pick_person(people, h)
-        board = _pick_board(dets, person)
-        features.append(frame_features(t, person, board, w, h))
+        # Full frame misses a 50 px board; the strip under the feet gives it the pixels.
+        cand = [d for d in all_dets if d["cls"] in WHITELIST]
+        if person:
+            x1, y1, x2, y2 = person["box"]
+            ph = max(1.0, y2 - y1)
+            band = [max(0, x1 - ph), max(0, y2 - 0.25 * ph), min(w, x2 + ph), min(h, y2 + 0.35 * ph)]
+            cand += detect_roi(det_sess, img, band, conf_by_class={SKATEBOARD: BOARD_CONF}, pad=0.0)
+        board = _pick_board(cand, person, h)
+        raw_tracks += len(cand)
+
+        gray = cv2.resize(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (160, 90))
+        if prev_gray is not None:
+            (_, dy), _ = cv2.phaseCorrelate(prev_gray.astype(np.float32), gray.astype(np.float32))
+            # Clamp: phase correlation on a blurry crowd can return a wild shift, and a
+            # cumulative sum of wild shifts walks the whole video off the baseline.
+            shift_y += max(-0.03, min(0.03, dy / h))
+        prev_gray = gray
+
+        row = frame_features(t, person, board, w, h)
+        # Everything in world coordinates: a camera tilt is not a jump.
+        for key in ("feet", "board_y"):
+            if key in row:
+                row[key] = row[key] - shift_y
+        features.append(row)
         if i and i % 200 == 0:
             log(f"[skate] {i}/{len(files)} frames")
 
-    # drop the noise the user complained about: tracks shorter than a blink
     person_frames = sum(1 for f in features if f["person"])
     board_frames = sum(1 for f in features if f["board"])
     if teach_label:
@@ -363,7 +404,7 @@ def run_skate(source: str, fps: float = 10.0, max_frames: int = 6000,
     dropped = max(0, raw_tracks - (person_frames + board_frames))
 
     md = _report(title, source, info, fps, len(features), person_frames, board_frames,
-                 dropped, discarded, sorted(discarded_names), attempts, read_labels(outdir))
+                 dropped, other, attempts, read_labels(outdir))
     _write(outdir / REPORT_FILE, md)
     _write(outdir / ATTEMPTS_FILE, json.dumps(attempts, ensure_ascii=False, indent=1))
     import shutil
@@ -373,16 +414,20 @@ def run_skate(source: str, fps: float = 10.0, max_frames: int = 6000,
 
 
 def _report(title, source, info, fps, frames, person_frames, board_frames, dropped,
-            discarded, discarded_names, attempts, labels) -> str:
+            other: dict[str, int], attempts, labels) -> str:
     pct = (lambda n: f"{round(100 * n / max(1, frames))}%")
-    names = ", ".join(discarded_names[:8]) if discarded_names else "none"
     lines = [f"# skate · {title}", "",
              f"{hhmmss(info['duration'])} · analysed at {fps:.1f} fps · {frames} frames · "
              f"source: {source}", "",
              f"**Detection coverage:** skater {pct(person_frames)}, board {pct(board_frames)}.",
-             f"**Noise filtered:** {discarded} detections of classes that do not belong to a "
-             f"skate clip ({names}); {dropped} detections that did not survive "
-             f"{MIN_TRACK_FRAMES} consecutive frames.", ""]
+             f"**Other detections kept:** {sum(other.values())} boxes across "
+             f"{len(other)} classes — nothing is thrown away, it just does not feed the "
+             f"attempt maths.", ""]
+    if other:
+        lines += ["| other object | detections | why it is here |", "|---|---|---|"]
+        for name, count in sorted(other.items(), key=lambda kv: -kv[1])[:8]:
+            lines.append(f"| {name} | {count} | context only: not a skater, not a board |")
+        lines.append("")
     if board_frames < 0.25 * max(1, frames):
         lines += ["> The board is detected in less than a quarter of the frames. Trick calls "
                   "would be guesses: fix the framing (board visible, closer) before trusting "

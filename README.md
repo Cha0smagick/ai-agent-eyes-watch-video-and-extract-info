@@ -191,13 +191,20 @@ vidscan session.mp4 --skate --teach "ollie@9.3"  # label one so it learns the re
 
 What it does differently:
 
-- **Only two classes survive**: `person` and `skateboard`. Everything else is counted and
-  discarded, and the report says how many of which.
+- **Nothing is thrown away**: only `person` and `skateboard` feed the attempt maths, but every
+  other class is still detected, named and listed in the report (a giraffe in frame shows up
+  as `giraffe`). What changes is the counting, not the eyes.
+- **The board gets its own pixels**: the export has a fixed 640 input, so a 50 px board is
+  invisible next to a whole broadcast frame. The strip under the skater's feet is cropped and
+  detected separately, and a long `sports ball` box counts as the board (it is never round).
+  Thresholds are per class: the board is kept from 0.15, everything else from 0.30.
 - **Pose, not boxes**: a second model (`yolov8n-pose`, downloaded the first time) reads the
   body. Feet give the pop, hips and shoulders give the stance.
-- **One attempt = one air phase**, segmented from how far the feet and the board rise above
-  their resting ground line. Per attempt it reports air time, pop height in body heights,
-  board rise, travel, speed and how much the board's projected shape turns.
+- **One attempt = one air phase with evidence.** The feet or the board must rise, the board
+  must leave the ground (or, in a wide shot where it is a few pixels, the feet must clear half
+  a body), the air must last 0.25–1.5 s, and camera drift is subtracted first: a tilt is not a
+  jump. Per attempt it reports air time, pop height in body heights, board rise, travel, speed
+  and how much the board's projected shape turns.
 - **Names come from you**: teach a few (`--teach "kickflip@12.4"`) and it matches new
   attempts by nearest neighbours in those measurements. Below four labels, or across fewer
   than two tricks, it refuses to guess and prints `unlabelled`.
