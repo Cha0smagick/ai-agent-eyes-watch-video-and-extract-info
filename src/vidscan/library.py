@@ -1,64 +1,89 @@
 """Persistent knowledge layer: what was seen becomes files other agents can read.
 
-Three artifacts per video, all next to the index:
+Per video (next to its index):
   context.md   compact digest (activity, tracks, deduplicated on-screen text, notes)
-  notes.md     append-only findings written by agents; never overwritten by a re-run
   summary.json machine-readable stats, used to build the shared library
 
-And one global library (VIDSCAN_LIBRARY, default $VIDSCAN_HOME/library):
-  library.md     what has been seen, one row per video, with a note count
-  library.jsonl  append-only log of every run, for machine searches
+Per source (one memory, regardless of how many parameter sets were indexed):
+  $VIDSCAN_LIBRARY/notes/<name>-<hash>.md   append-only findings
+
+Global index:
+  $VIDSCAN_LIBRARY/library.md     one row per video, with a note count
+  $VIDSCAN_LIBRARY/library.jsonl  append-only log of every run
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import time
 from pathlib import Path
 
-from .core import (ACTIVITY_CONF, COCO, HOME_DIR, VidscanError, _lock, _write, hhmmss)
+from .core import ACTIVITY_CONF, COCO, HOME_DIR, VidscanError, _lock, _write, hhmmss
 
 CONTEXT_FILE = "context.md"
-NOTES_FILE = "notes.md"
 SUMMARY_FILE = "summary.json"
 LIBRARY_DIR = Path(os.environ.get("VIDSCAN_LIBRARY") or (HOME_DIR / "library"))
+NOTES_DIR = LIBRARY_DIR / "notes"
 CONTEXT_BUDGET = 8000  # characters; enough to be useful, small enough to paste
+NOTE_LOCK = NOTES_DIR / ".lock"
 
 
-def notes_path(outdir: Path) -> Path:
-    return outdir / NOTES_FILE
+def note_key(local_path: Path) -> str:
+    """Identity of a source for its notes: independent of fps, dense or range."""
+    digest = hashlib.sha1(str(local_path).encode("utf-8", "replace")).hexdigest()[:12]
+    base = re.sub(r"[^A-Za-z0-9_-]+", "-", local_path.stem)[:40].strip("-") or "video"
+    return f"{base}-{digest}"
 
 
-def append_note(outdir: Path, text: str, author: str = "") -> Path:
-    """Append one finding to notes.md. Concurrent writers are serialised by a lock."""
+def note_path(key: str) -> Path:
+    return NOTES_DIR / f"{key}.md"
+
+
+def append_note(key: str, text: str, author: str = "") -> Path:
+    """Append one finding. Serialised across processes; never rewritten."""
     text = " ".join((text or "").split())
     if not text:
         raise VidscanError("empty note")
-    path = notes_path(outdir)
-    with _lock(outdir / ".notes", timeout=60):
+    NOTES_DIR.mkdir(parents=True, exist_ok=True)
+    path = note_path(key)
+    with _lock(NOTES_DIR / f".lock-{key}", timeout=60):
         if not path.exists():
             _write(path, "# Notes\n\nFindings written by agents. Append-only.\n\n")
         stamp = time.strftime("%Y-%m-%d %H:%M")
         who = f" ({author})" if author else ""
         with path.open("a", encoding="utf-8") as fh:
             fh.write(f"- `{stamp}`{who} {text}\n")
-    try:
-        refresh_context(outdir)  # the digest must reflect the new finding
-    except OSError:
-        pass
     return path
 
 
-def read_notes(outdir: Path) -> str:
-    path = notes_path(outdir)
+def read_notes(key: str) -> str:
+    path = note_path(key)
     return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+def note_lines(key: str) -> list[str]:
+    return [ln for ln in read_notes(key).splitlines() if ln.startswith("- ")]
+
+
+def _summary_source(outdir: Path) -> Path | None:
+    meta = outdir / "meta.json"
+    try:
+        return Path(json.loads(meta.read_text(encoding="utf-8"))["source"])
+    except (OSError, KeyError, ValueError):
+        return None
+
+
+def source_of(outdir: Path) -> Path | None:
+    """The local file an output folder belongs to (read from its meta.json)."""
+    return _summary_source(outdir)
 
 
 def _dedupe_text(lines: list[str], keep_per_shape: int = 2) -> list[str]:
     """Collapse a HUD that ticks: same shape, different numbers -> one entry with a count.
 
-    '1210 | E55.5 | 231.4' and '1219 | E55.5 | 231.6' share the shape '### | E##.# | ###.#'.
+    'MARCADOR 10 - 2' and 'MARCADOR 11 - 2' share the shape 'MARCADOR ## - #'.
     """
     shapes: dict[str, dict] = {}
     order: list[str] = []
@@ -118,22 +143,32 @@ def build_context(summary: dict, tracks: list[dict], frames: list[dict], notes: 
         lines += ["**On-screen text:**"]
         lines += [f"- {t}" for t in texts[:40]]
         lines.append("")
-    if notes.strip():
-        body = "\n".join(ln for ln in notes.splitlines() if ln.startswith("- "))
-        if body:
-            lines += ["**Notes:**", body, ""]
+    body = "\n".join(ln for ln in notes.splitlines() if ln.startswith("- "))
+    if body.strip():
+        lines += ["**Notes:**", body, ""]
     out = "\n".join(lines)
     if len(out) > CONTEXT_BUDGET:
         out = out[:CONTEXT_BUDGET] + "\n... [truncated; full data in detections.jsonl]"
     return out
 
 
+def write_context(outdir: Path, summary: dict, tracks: list[dict], frames: list[dict],
+                  notes_key: str) -> Path:
+    text = build_context(summary, tracks, frames, read_notes(notes_key))
+    path = outdir / CONTEXT_FILE
+    _write(path, text)
+    return path
+
+
 def refresh_context(outdir: Path, force: bool = False) -> str:
-    """Regenerate context.md if the notes changed since it was written."""
+    """Regenerate context.md when the notes changed since it was written."""
     ctx = outdir / CONTEXT_FILE
-    notes = notes_path(outdir)
-    if not force and ctx.exists() and (not notes.exists()
-                                       or ctx.stat().st_mtime >= notes.stat().st_mtime):
+    source = _summary_source(outdir)
+    notes = read_notes(note_key(source)) if source else ""
+    notes_file = note_path(note_key(source)) if source else None
+    if (not force and ctx.exists()
+            and (notes_file is None or not notes_file.exists()
+                 or ctx.stat().st_mtime >= notes_file.stat().st_mtime)):
         return ctx.read_text(encoding="utf-8")
     summary_path, tracks_path = outdir / SUMMARY_FILE, outdir / "tracks.json"
     detections = outdir / "detections.jsonl"
@@ -151,49 +186,52 @@ def refresh_context(outdir: Path, force: bool = False) -> str:
                 frames.append(json.loads(line))
             except json.JSONDecodeError:
                 continue
-    text = build_context(summary, tracks, frames, read_notes(outdir))
+    text = build_context(summary, tracks, frames, notes)
     _write(ctx, text)
     return text
 
 
-def write_context(outdir: Path, summary: dict, tracks: list[dict], frames: list[dict]) -> Path:
-    text = build_context(summary, tracks, frames, read_notes(outdir))
-    path = outdir / CONTEXT_FILE
-    _write(path, text)
-    return path
+def _rows_by_source() -> dict[str, dict]:
+    """One entry per video: the newest index wins, variants are counted."""
+    from .core import OUT_ROOT
+
+    entries: dict[str, dict] = {}
+    for summary_path in sorted(OUT_ROOT.glob("*/" + SUMMARY_FILE)):
+        try:
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        source = str(summary.get("source", ""))
+        key = summary.get("key") or note_key(Path(source))
+        slot = entries.get(key)
+        if slot is None or summary.get("processed_at", "") > slot["summary"].get("processed_at", ""):
+            entries[key] = {"summary": summary, "folder": str(summary_path.parent),
+                            "variants": (slot["variants"] + 1) if slot else 1, "key": key}
+        else:
+            slot["variants"] += 1
+    for slot in entries.values():
+        slot["notes"] = len(note_lines(slot["key"]))
+    return entries
 
 
 def rebuild_library() -> Path:
     """Scan every finished index and regenerate library.md + append new run records."""
     LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
-    from .core import OUT_ROOT  # read at call time: tests and users change it
-
-    rows = []
-    for summary_path in sorted(OUT_ROOT.glob("*/" + SUMMARY_FILE)):
-        outdir = summary_path.parent
-        try:
-            summary = json.loads(summary_path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            continue
-        notes = notes_path(outdir)
-        n_notes = 0
-        if notes.exists():
-            n_notes = sum(1 for ln in notes.read_text(encoding="utf-8").splitlines()
-                          if ln.startswith("- "))
-        rows.append({**summary, "folder": str(outdir), "notes": n_notes})
-    rows.sort(key=lambda r: r.get("processed_at", ""), reverse=True)
-
-    total = len(rows)
+    entries = sorted(_rows_by_source().values(),
+                     key=lambda r: r["summary"].get("processed_at", ""), reverse=True)
     lines = ["# vidscan library", "",
-             f"{total} videos perceived. Anything here can be re-read without processing again.",
-             "",
+             f"{len(entries)} videos perceived. Anything here can be re-read without "
+             f"processing again.", "",
              "| video | duration | objects | cuts | tracks | notes | seen | folder |",
              "|---|---|---|---|---|---|---|---|"]
-    for r in rows:
-        objects = ", ".join(list(r.get("objects", {}))[:3]) or "-"
-        lines.append(f"| {r['title']} | {hhmmss(r['duration'])} | {objects} | {r['cuts']} | "
-                     f"{r['tracks']} | {r['notes']} | {r['processed_at'][:16]} | `{r['folder']}` |")
-    lines += ["", "Per video: `context.md` (digest), `index.md` (tables), `notes.md` (findings)."]
+    for e in entries:
+        s = e["summary"]
+        objects = ", ".join(list(s.get("objects", {}))[:3]) or "-"
+        tag = f" ({e['variants']} variants)" if e["variants"] > 1 else ""
+        lines.append(f"| {s['title']}{tag} | {hhmmss(s['duration'])} | {objects} | {s['cuts']} | "
+                     f"{s['tracks']} | {e['notes']} | {s['processed_at'][:16]} | `{e['folder']}` |")
+    lines += ["", "Per video: `context.md` (digest), `index.md` (tables). "
+                  "Findings live in the library, one file per video, shared by every agent."]
     _write(LIBRARY_DIR / "library.md", "\n".join(lines))
 
     log = LIBRARY_DIR / "library.jsonl"
@@ -201,36 +239,32 @@ def rebuild_library() -> Path:
     if log.exists():
         for line in log.read_text(encoding="utf-8").splitlines():
             try:
-                seen.add(json.loads(line).get("folder"))
+                seen.add(json.loads(line).get("source"))
             except json.JSONDecodeError:
                 continue
     with log.open("a", encoding="utf-8") as fh:
-        for r in rows:
-            if r["folder"] not in seen:
-                fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+        for e in entries:
+            if e["summary"]["source"] not in seen:
+                fh.write(json.dumps({**e["summary"], "folder": e["folder"],
+                                     "notes": e["notes"]}, ensure_ascii=False) + "\n")
     return LIBRARY_DIR / "library.md"
 
 
 def search_library(query: str, limit: int = 40) -> list[dict]:
-    """Find seen videos and findings by text. Covers titles, sources and notes."""
+    """Find seen videos and findings by text. Covers titles, sources, objects and notes."""
     q = (query or "").strip().lower()
     if not q:
         return []
     hits = []
-    from .core import OUT_ROOT
-
-    for summary_path in sorted(OUT_ROOT.glob("*/" + SUMMARY_FILE)):
-        outdir = summary_path.parent
-        try:
-            summary = json.loads(summary_path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            continue
-        haystack = [str(summary.get("title", "")), str(summary.get("source", "")),
-                    " ".join(summary.get("objects", {}))]
-        notes = read_notes(outdir)
+    for e in sorted(_rows_by_source().values(),
+                    key=lambda r: r["summary"].get("processed_at", ""), reverse=True):
+        s = e["summary"]
+        haystack = [str(s.get("title", "")), str(s.get("source", "")),
+                    " ".join(s.get("objects", {}))]
+        notes = read_notes(e["key"])
         haystack.append(notes)
         if any(q in part.lower() for part in haystack):
-            hits.append({**summary, "folder": str(outdir),
+            hits.append({**s, "folder": e["folder"], "notes": e["notes"],
                          "note_matches": [ln for ln in notes.splitlines() if q in ln.lower()][:5]})
         if len(hits) >= limit:
             break

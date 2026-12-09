@@ -113,18 +113,21 @@ def main() -> int:
         ap.print_help()
         return 2
     try:
-        from .library import append_note, notes_path, read_notes, rebuild_library, refresh_context
+        from .library import (append_note, note_key, note_path, note_lines, read_notes,
+                              rebuild_library, refresh_context, source_of)
         if args.note or args.notes or args.context:
             outdir = ensure(args.source, fps=args.fps, dense=args.dense, t0=0.0, t1=None,
                             ocr=args.ocr, ocr_interval=args.ocr_interval)
+            local = source_of(outdir)
+            key = note_key(local) if local else outdir.name
             if args.note:
                 author = os.environ.get("OPENCODE_AGENT", "")
-                path = append_note(outdir, args.note, author)
+                path = append_note(key, args.note, author)
                 print(f"nota añadida a {path}")
                 rebuild_library()
                 return 0
             if args.notes:
-                print(read_notes(outdir) or f"sin notas todavía: {notes_path(outdir)}")
+                print(read_notes(key) or f"sin notas todavía: {note_path(key)}")
                 return 0
             print(refresh_context(outdir))
             return 0

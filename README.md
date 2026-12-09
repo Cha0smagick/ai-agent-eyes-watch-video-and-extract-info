@@ -141,13 +141,15 @@ Output lands in a **shared library** (`~/.vidscan/out`, override with `--out` or
 | File | Content |
 |---|---|
 | `context.md` | **the digest** — objects, movement, deduplicated on-screen text, notes. Paste this |
-| `notes.md` | append-only findings written by agents; never overwritten by a re-run |
 | `summary.json` | machine-readable stats, used to build the library table |
 | `index.md` | activity windows (objects as % of frames, motion, camera, cuts), track table, OCR timeline |
 | `detections.jsonl` | one line per frame: boxes, class, confidence, normalised centre, track id, optical flow, the cut signals that decided `cut`, text |
 | `tracks.json` | trajectories with full path |
 | `meta.json` | source and parameters, used to invalidate the cache |
 | `frames/` | the sampled frames, so the agent can look |
+
+Findings do **not** live in the per-parameter folder: they live once per video, in
+`$VIDSCAN_LIBRARY/notes/<video>.md`, so `fps=2` and `fps=1` indexes share the same memory.
 
 And one index over everything perceived so far:
 

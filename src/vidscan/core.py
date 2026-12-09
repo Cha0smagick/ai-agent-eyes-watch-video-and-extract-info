@@ -801,10 +801,11 @@ def run(source: str, out: Path | None = None, fps: float = 1.0, t0: float = 0.0,
                 (pkg["scratch"] / f["file"]).replace(dst)
             # index.md and meta.json last: their presence means the run finished
             _write(outdir / "index.md", md)
-            from .library import SUMMARY_FILE, rebuild_library, summarize_pkg, write_context
+            from .library import SUMMARY_FILE, note_key, rebuild_library, summarize_pkg, write_context
             summary = summarize_pkg(pkg, title, source)
+            summary["key"] = note_key(path)  # notes are keyed by the local file, not the URL
             _write(outdir / SUMMARY_FILE, json.dumps(summary, ensure_ascii=False, indent=1))
-            write_context(outdir, summary, pkg["tracks"], pkg["frames"])
+            write_context(outdir, summary, pkg["tracks"], pkg["frames"], summary["key"])
             try:
                 rebuild_library()
             except OSError:

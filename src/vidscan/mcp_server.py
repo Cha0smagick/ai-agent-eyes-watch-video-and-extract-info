@@ -250,8 +250,10 @@ async def video_note(source: str, text: str, author: str = "") -> str:
     """
     try:
         outdir = await _ensure_async(source, 1.0, 4.0, "")
-        from .library import append_note, rebuild_library
-        path = append_note(outdir, text, author)
+        from .library import append_note, note_key, rebuild_library, source_of
+        local = source_of(outdir)
+        key = note_key(local) if local else outdir.name
+        path = append_note(key, text, author)
         rebuild_library()
     except Exception as e:  # noqa: BLE001
         return _error(e)
@@ -263,10 +265,12 @@ async def video_notes(source: str) -> str:
     """Read the findings other agents recorded for this video."""
     try:
         outdir = await _ensure_async(source, 1.0, 4.0, "")
-        from .library import read_notes
+        from .library import note_key, note_path, read_notes, source_of
+        local = source_of(outdir)
+        key = note_key(local) if local else outdir.name
     except Exception as e:  # noqa: BLE001
         return _error(e)
-    return read_notes(outdir) or "no notes yet for this video"
+    return read_notes(key) or f"no notes yet for this video ({note_path(key)})"
 
 
 @srv.tool()
