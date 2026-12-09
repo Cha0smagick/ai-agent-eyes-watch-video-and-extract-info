@@ -1,0 +1,26 @@
+# Byte-compiled
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# Local model (downloaded on first run)
+models/
+*.onnx
+
+# Per-run output
+out/
+vidscan-out/
+*.jsonl
+
+# Tooling
+.pytest_cache/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
