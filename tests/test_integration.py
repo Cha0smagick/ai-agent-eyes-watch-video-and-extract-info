@@ -16,23 +16,20 @@ pytestmark = [
 
 
 def make_clip(path: Path, seconds: float = 6.0, fps: int = 10) -> Path:
-    """Two scenes with a moving square; hard cut in the middle."""
+    """Two scenes with a moving square; hard cut in the middle, placed deterministically."""
     d = path.parent / "_src"
     d.mkdir(exist_ok=True)
-    entries = []
+    per_scene = int(seconds * fps / 2)
     n = 0
-    for scene, color in enumerate([(40, 40, 160), (160, 40, 40)]):
-        for k in range(int(seconds * fps / 2)):
+    for color in [(40, 40, 160), (160, 40, 40)]:
+        for k in range(per_scene):
             img = np.full((240, 320, 3), color, np.uint8)
             cv2.rectangle(img, (20 + k * 4, 100), (60 + k * 4, 140), (250, 250, 250), -1)
-            p = d / f"{n:04d}.png"
-            cv2.imwrite(str(p), img)
-            entries.append(f"file '{p.as_posix()}'\nduration {1 / fps:.3f}")
+            cv2.imwrite(str(d / f"{n:04d}.png"), img)
             n += 1
-    (d / "list.txt").write_text("\n".join(entries), encoding="utf-8")
     import subprocess
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0",
-                    "-i", str(d / "list.txt"), "-pix_fmt", "yuv420p", "-r", str(fps), str(path)],
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-framerate", str(fps),
+                    "-i", str(d / "%04d.png"), "-pix_fmt", "yuv420p", "-r", str(fps), str(path)],
                    check=True)
     shutil.rmtree(d)
     return path

@@ -759,6 +759,10 @@ def _pid_alive(lock_path: Path) -> bool:
         return True  # unreadable: assume alive and let the age check decide
     if pid <= 0:
         return True
+    if os.name == "nt":
+        # signal 0 is CTRL_C_EVENT on Windows: os.kill(pid, 0) would send Ctrl+C to
+        # that process (it killed the test suite once). Rely on the mtime refresh.
+        return True
     try:
         os.kill(pid, 0)
         return True
@@ -897,17 +901,19 @@ def selftest() -> int:
         font = font or ImageFont.load_default()
         texts = ["FASE 1 inicio", "Coste 1.234,56 EUR", "Grafico subida 42%"]
         palettes = [(20, 20, 90), (20, 90, 20), (90, 20, 20)]
-        entries, images = [], []
-        for i, txt in enumerate(texts):
-            im = Image.new("RGB", (1280, 720), palettes[i])
-            ImageDraw.Draw(im).text((70, 320), txt, fill="white", font=font)
-            p = tmp / f"src{i}.png"
-            im.save(p)
-            images.append(p)
-            entries.append(f"file '{p.as_posix()}'\nduration 2")
-        (tmp / "list.txt").write_text("\n".join(entries), encoding="utf-8")
+        # An image sequence, not concat with durations: every ffmpeg version then places
+        # the frames at exactly the same instants, so "2 cuts" means 2 cuts everywhere.
+        total = 0
+        for scene, (txt, palette) in enumerate(zip(texts, palettes)):
+            for k in range(10):
+                im = Image.new("RGB", (1280, 720), palette)
+                draw = ImageDraw.Draw(im)
+                draw.text((70, 320), txt, fill="white", font=font)
+                draw.rectangle([80 + k * 12, 560, 200 + k * 12, 640], fill=(240, 240, 240))
+                im.save(tmp / f"f{total:03d}.png")
+                total += 1
         vid = tmp / "selftest.mp4"
-        sh(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(tmp / "list.txt"),
+        sh(["ffmpeg", "-y", "-v", "error", "-framerate", "5", "-i", str(tmp / "f%03d.png"),
             "-pix_fmt", "yuv420p", "-r", "5", str(vid)])
 
         sess = load_model()

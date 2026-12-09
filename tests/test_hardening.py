@@ -1,5 +1,6 @@
 """Hardening tests: input validation, cache integrity, locking, model contract."""
 import json
+import os
 from pathlib import Path
 
 import cv2
@@ -131,6 +132,23 @@ def test_lock_refuses_a_second_holder(tmp_path):
                 pass
     with _lock(tmp_path, timeout=0.2):  # released afterwards
         pytest.fail("lock was not released") if (tmp_path / ".lock").exists() is False else None
+
+
+def test_pid_probe_never_signals_the_process(tmp_path):
+    """On Windows signal 0 is CTRL_C_EVENT: probing a live pid must not interrupt us."""
+    lock = tmp_path / ".lock"
+    lock.write_text(str(os.getpid()), encoding="utf-8")
+    assert core._pid_alive(lock) is True
+    lock.write_text("999999", encoding="utf-8")
+    assert core._pid_alive(lock) in (True, False)  # may be alive on a shared pid space
+
+
+def test_stale_lock_is_stolen(tmp_path):
+    old = tmp_path / ".lock"
+    old.write_text("1", encoding="utf-8")
+    os.utime(old, (0, 0))  # older than the six hour window
+    with _lock(tmp_path, timeout=1):
+        assert old.exists(), "the stealer must hold a fresh lock"
 
 
 def test_index_is_valid_requires_every_output(tmp_path):

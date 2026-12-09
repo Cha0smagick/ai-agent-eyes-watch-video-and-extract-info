@@ -49,17 +49,14 @@ def duration(path: Path) -> float:
 
 
 def _write_clip(frames: list[np.ndarray], path: Path, fps: int = 10) -> None:
+    """Image sequence, not concat with durations: exact timing on every ffmpeg build."""
     tmp = path.parent
     for i, f in enumerate(frames):
         cv2.imwrite(str(tmp / f"_f{i:05d}.png"), f)
-    lst = tmp / "_f.txt"
-    lst.write_text("\n".join(f"file '{(tmp / f'_f{i:05d}.png').as_posix()}'\nduration {1 / fps:.3f}"
-                             for i in range(len(frames))), encoding="utf-8")
-    ffmpeg(["-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst), "-pix_fmt", "yuv420p",
-            "-r", str(fps), str(path)])
+    ffmpeg(["-y", "-v", "error", "-framerate", str(fps), "-i", str(tmp / "_f%05d.png"),
+            "-pix_fmt", "yuv420p", "-r", str(fps), str(path)])
     for p in tmp.glob("_f*.png"):
         p.unlink()
-    lst.unlink()
 
 
 def synth_colors(path: Path, per_scene: float = 2.0) -> list[float]:
