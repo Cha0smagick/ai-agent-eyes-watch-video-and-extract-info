@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256"
+     role="img" aria-label="vidscan: an eye shaped like a play button">
+  <title>vidscan</title>
+  <defs>
+    <linearGradient id="ink" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#111C2B"/>
+      <stop offset="1" stop-color="#05090F"/>
+    </linearGradient>
+    <linearGradient id="iris" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5AF2DA"/>
+      <stop offset="1" stop-color="#17A98F"/>
+    </linearGradient>
+  </defs>
+
+  <!-- badge -->
+  <rect x="6" y="6" width="244" height="244" rx="58" fill="url(#ink)"
+        stroke="#2A3B52" stroke-width="2"/>
+
+  <!-- eye: two arcs, drawn as one almond -->
+  <path d="M34 128 C 74 78, 182 78, 222 128 C 182 178, 74 178, 34 128 Z"
+        fill="#5AF2DA" fill-opacity="0.07" stroke="url(#iris)" stroke-width="7"
+        stroke-linejoin="round"/>
+
+  <!-- iris ring -->
+  <circle cx="128" cy="128" r="33" fill="none" stroke="url(#iris)" stroke-width="6"
+          stroke-opacity="0.55"/>
+
+  <!-- pupil is a play button: the eye is the video -->
+  <path d="M117 106 L117 150 L157 128 Z" fill="#F4FBFF"/>
+
+  <!-- frame ticks: film perforations, minimal at 24px -->
+  <g stroke="#F2B33D" stroke-width="6" stroke-linecap="round" stroke-opacity="0.9">
+    <line x1="52" y1="128" x2="62" y2="128"/>
+    <line x1="204" y1="128" x2="194" y2="128"/>
+  </g>
+</svg>

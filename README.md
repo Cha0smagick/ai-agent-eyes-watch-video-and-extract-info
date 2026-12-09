@@ -1,16 +1,24 @@
-# vidscan
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Cha0smagick/ai-agent-eyes-watch-video-and-extract-info/main/assets/logo.svg" width="128" alt="vidscan logo: an eye whose pupil is a play button">
+</p>
 
-**Give your AI agents eyes on video — locally, for free.**
+<h1 align="center">vidscan</h1>
+
+<p align="center"><strong>Give your AI agents eyes on video — locally, for free.</strong></p>
+
+<p align="center">
+  <a href="https://github.com/Cha0smagick/ai-agent-eyes-watch-video-and-extract-info/actions/workflows/ci.yml"><img src="https://github.com/Cha0smagick/ai-agent-eyes-watch-video-and-extract-info/actions/workflows/ci.yml/badge.svg" alt="ci"></a>
+  <a href="https://github.com/Cha0smagick/ai-agent-eyes-watch-video-and-extract-info/stargazers"><img src="https://img.shields.io/github/stars/Cha0smagick/ai-agent-eyes-watch-video-and-extract-info?style=flat" alt="GitHub stars"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Cha0smagick/ai-agent-eyes-watch-video-and-extract-info" alt="license: MIT"></a>
+  <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="python 3.10+">
+  <img src="https://img.shields.io/badge/MCP-compatible-6E56CF" alt="MCP compatible">
+</p>
 
 Point it at a YouTube link or a local file. It tells you what objects and people appear,
 **where**, **when**, **which way they move**, and reads **on-screen text** (HUD, score,
 burned-in subtitles, titles). The vision work runs on your machine, so it costs
 **zero AI tokens**; the agent only spends tokens reasoning, or looking at the 3-5 frames
 it actually needs.
-
-[![ci](https://github.com/Cha0smagick/ai-agent-eyes-watch-video-and-extract-info/actions/workflows/ci.yml/badge.svg)](https://github.com/Cha0smagick/ai-agent-eyes-watch-video-and-extract-info/actions/workflows/ci.yml)
-[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 
 ## Why
 
@@ -292,6 +300,14 @@ python scripts/calibrate_ocr.py <folder>    # OCR trigger evidence
 CI runs the logic tests on Ubuntu and Windows (Python 3.10 and 3.12), and the full suite
 plus `--selftest` and an MCP handshake on one Linux job with ffmpeg and a cached model.
 `constraints.txt` pins the versions that were actually tested.
+
+## Star history
+
+<p align="center">
+  <a href="https://star-history.com/#Cha0smagick/ai-agent-eyes-watch-video-and-extract-info&Date">
+    <img src="https://api.star-history.com/svg?repos=Cha0smagick/ai-agent-eyes-watch-video-and-extract-info&type=Date" width="640" alt="Star history chart">
+  </a>
+</p>
 
 ## License
 
