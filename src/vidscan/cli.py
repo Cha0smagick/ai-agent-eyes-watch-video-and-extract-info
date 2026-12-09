@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
 
 from .core import (HOME_DIR, MODEL_PATH, OUT_ROOT, VidscanError, __version__,
-                   ensure, ensure_model, hhmmss, load_model, parse_range, run, selftest)
+                   ensure, ensure_model, hhmmss, load_model, parse_range, run, secs, selftest)
 
 
 def doctor() -> int:
@@ -80,6 +81,10 @@ def main() -> int:
                     help="hard cap on sampled frames (default 20000)")
     ap.add_argument("--context", action="store_true",
                     help="print context.md (compact digest to paste as context) and exit")
+    ap.add_argument("--skate", action="store_true",
+                    help="skate profile: attempts with air time and pop, plus learned trick names")
+    ap.add_argument("--teach", metavar="TRICK@mm:ss",
+                    help="label an attempt for the skate profile, e.g. 'kickflip@12.4'")
     ap.add_argument("--note", metavar="TEXT", help="append a finding to notes.md and exit")
     ap.add_argument("--notes", action="store_true", help="print notes.md for the video")
     ap.add_argument("--library", action="store_true", help="print the shared library index")
@@ -113,6 +118,19 @@ def main() -> int:
         ap.print_help()
         return 2
     try:
+        if args.skate or args.teach:
+            from .skate import run_skate
+            label = None
+            if args.teach:
+                m = re.match(r"(.+?)@([\d:.]+)$", args.teach.strip())
+                if not m:
+                    print("error: --teach expects TRICK@mm:ss (e.g. kickflip@12.4)", file=sys.stderr)
+                    return 2
+                label = (m.group(1), secs(m.group(2)))
+            report, outdir = run_skate(args.source, teach_label=label, log=print)
+            print(report)
+            print(f"\n[skate] written to {outdir / 'skate.md'}")
+            return 0
         from .library import (append_note, note_key, note_path, note_lines, read_notes,
                               rebuild_library, refresh_context, source_of)
         if args.note or args.notes or args.context:

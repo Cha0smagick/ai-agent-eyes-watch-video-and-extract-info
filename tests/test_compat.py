@@ -25,7 +25,7 @@ def test_context_parameter_is_not_exposed_to_clients():
 def test_every_tool_returns_text():
     """Text content is the only shape every client renders."""
     tools = asyncio.run(m.srv.list_tools())
-    assert len(tools) == 10
+    assert len(tools) == 11
     for tool in tools:
         assert tool.description, f"{tool.name} has no description for the agent to read"
 

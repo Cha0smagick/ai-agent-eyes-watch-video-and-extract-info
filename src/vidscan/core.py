@@ -29,7 +29,7 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 HOME_DIR = Path(os.environ.get("VIDSCAN_HOME") or (Path.home() / ".vidscan"))
 MODEL_PATH = Path(os.environ.get("VIDSCAN_MODEL") or (HOME_DIR / "models" / "yolov8n.onnx"))
@@ -271,19 +271,22 @@ def sample(src: Path, outdir: Path, fps: float, t0: float = 0.0, t1: float | Non
     return files
 
 
-def load_model() -> ort.InferenceSession:
-    """Fastest available provider; VIDSCAN_PROVIDER forces one."""
+def pick_providers() -> list[str]:
+    """One place decides the onnxruntime backend, for every model in the project."""
     want = os.environ.get("VIDSCAN_PROVIDER")
     avail = ort.get_available_providers()
     if want:
         if want not in avail:
             raise VidscanError(f"VIDSCAN_PROVIDER={want} unavailable; have {avail}")
-        provs = [want] + (["CPUExecutionProvider"] if want != "CPUExecutionProvider" else [])
-    else:
-        provs = [p for p in PROVIDERS if p in avail] or ["CPUExecutionProvider"]
+        return [want] + (["CPUExecutionProvider"] if want != "CPUExecutionProvider" else [])
+    return [p for p in PROVIDERS if p in avail] or ["CPUExecutionProvider"]
+
+
+def load_model() -> ort.InferenceSession:
+    """Fastest available provider; VIDSCAN_PROVIDER forces one."""
     so = ort.SessionOptions()
     so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    return ort.InferenceSession(str(ensure_model()), so, providers=provs)
+    return ort.InferenceSession(str(ensure_model()), so, providers=pick_providers())
 
 
 def _letterbox(img: np.ndarray, size: int = 640):

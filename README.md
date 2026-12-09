@@ -141,6 +141,8 @@ vidscan --doctor | --selftest | --version
 | `--max-frames` | 20000 | hard cap on sampled frames |
 | `--out` | `$VIDSCAN_HOME/out/<slug>` | output folder |
 | `--context` | — | print the digest and exit |
+| `--skate` | — | skate profile: attempts, air time, pop, learned trick names |
+| `--teach` | — | label an attempt, `TRICK@mm:ss` |
 | `--note TEXT` | — | append a finding to `notes.md` and exit |
 | `--notes` | — | print the findings |
 | `--library` | — | print the library table |
@@ -175,6 +177,48 @@ vidscan <video> --note "12:34 gol del local"   # record a finding
 written to `notes.md`, and the next agent reads it instead of watching again. That is the
 corpus — sports events, speedrun splits, whatever the video shows — and it is plain
 markdown on disk.
+
+## Skate tricks
+
+The generic tracker is the wrong tool for skating: on a real clip it produced a thousand
+two-frame tracks, read the board as `sports ball`, and invented dogs and giraffes. There is
+a profile for this instead.
+
+```bash
+vidscan session.mp4 --skate                      # attempts with measurements
+vidscan session.mp4 --skate --teach "ollie@9.3"  # label one so it learns the rest
+```
+
+What it does differently:
+
+- **Only two classes survive**: `person` and `skateboard`. Everything else is counted and
+  discarded, and the report says how many of which.
+- **Pose, not boxes**: a second model (`yolov8n-pose`, downloaded the first time) reads the
+  body. Feet give the pop, hips and shoulders give the stance.
+- **One attempt = one air phase**, segmented from how far the feet and the board rise above
+  their resting ground line. Per attempt it reports air time, pop height in body heights,
+  board rise, travel, speed and how much the board's projected shape turns.
+- **Names come from you**: teach a few (`--teach "kickflip@12.4"`) and it matches new
+  attempts by nearest neighbours in those measurements. Below four labels, or across fewer
+  than two tricks, it refuses to guess and prints `unlabelled`.
+
+```bash
+# 10 s of a session, ~10 fps of pose + detection
+vidscan session.mp4 --skate
+# | # | at | air | pop (bodies) | board rise | travel | board turns | trick | conf |
+# | 1 | 00:09 | 0.8s | 0.4 | 0.401 | 0.02 | 0.5 | ollie | 1.0 |
+```
+
+Honest limits, because this is the part that gets oversold:
+
+- It **measures** well. It **names** only what you taught it, and only when the measured
+  difference is real.
+- It **cannot** separate two tricks with the same air profile and the same board turn:
+  kickflip vs heelflip needs the direction of the flip, and a 2D box does not show it.
+- Slow-motion footage inflates air time in video seconds. Teach on footage with the same
+  frame rate you will analyse.
+- If the report says the board was detected in under a quarter of the frames, the framing
+  is wrong and every call below is a guess. Fix the shot, not the model.
 
 ## MCP
 
@@ -220,6 +264,7 @@ to read local files.
 | `video_notes(source)` | read what other agents concluded |
 | `library_list()` | everything perceived so far |
 | `library_search(query, limit)` | find videos and findings by text |
+| `video_skate(source, teach, fps)` | skate profile: attempts with measurements and taught trick names |
 
 ### OpenCode: skill, commands, agents
 

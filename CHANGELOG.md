@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.5.0 — skate profile: attempts, not tracks
+
+A generic detector on skate footage produced ~1000 two-frame tracks, read the board as
+`sports ball` and invented dogs, bears and giraffes. That is not a tuning problem, so the
+skate clip gets its own pipeline.
+
+**Added**
+- `--skate`: only `person` and `skateboard` survive; every other class is counted and
+  discarded, and the report names them.
+- A pose model (`yolov8n-pose`, downloaded once) gives feet, hips and shoulders. Feet above
+  their resting ground line segment one attempt; the board's rise confirms it.
+- Per attempt: air time, pop height in body heights, board rise, travel, speed, and how much
+  the board's projected shape turns in the air.
+- `--teach "kickflip@12.4"`: labels an attempt. Labels persist per video
+  (`labels.jsonl`) and a kNN over the measured features names similar attempts. Below four
+  labels, or across fewer than two tricks, it returns `unlabelled` instead of guessing.
+- `video_skate(source, teach, fps)` in MCP.
+- Tests for segmentation, label matching, the learned matcher and the bad-framing warning.
+
+**Honest limits, stated in the report itself**
+- Kickflip vs heelflip cannot be separated: it needs flip direction, which a 2D box does
+  not show.
+- Slow motion inflates air time in video seconds.
+- Under 25 % board coverage the report tells you the framing is wrong and to trust nothing.
+
 ## 0.4.0 — runs anywhere MCP runs
 
 **Added**

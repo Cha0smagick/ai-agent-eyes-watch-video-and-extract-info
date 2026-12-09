@@ -318,6 +318,29 @@ async def library_search(query: str, limit: int = 20) -> str:
     return "\n".join(out)
 
 
+@srv.tool()
+async def video_skate(source: str, teach: str = "", fps: float = 10.0) -> str:
+    """Skate profile: attempts with air time, pop and board rise, plus tricks you taught.
+
+    Do not count tricks with video_tracks: it tracks generic objects and invents classes.
+    `teach` is 'trick@mm:ss' (e.g. 'kickflip@12.4'): it labels the attempt at that moment so
+    the profile can recognise similar ones. Labels persist per video.
+    """
+    from .skate import run_skate
+    label = None
+    if teach:
+        m = re.match(r"(.+?)@([\d:.]+)$", teach.strip())
+        if not m:
+            return "error: teach expects TRICK@mm:ss (e.g. kickflip@12.4)"
+        from .core import secs
+        label = (m.group(1), secs(m.group(2)))
+    try:
+        report, outdir = await asyncio.to_thread(run_skate, source, fps, 6000, label)
+    except Exception as e:  # noqa: BLE001
+        return _error(e)
+    return f"{report}\n\nfolder: {outdir}"
+
+
 def main(argv: list[str] | None = None) -> None:
     """stdio by default (what desktop clients spawn); HTTP for clients that cannot."""
     parser = argparse.ArgumentParser(

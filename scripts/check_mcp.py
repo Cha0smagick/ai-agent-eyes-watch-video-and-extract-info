@@ -10,7 +10,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 EXPECTED = {"video_index", "video_text", "video_tracks", "video_events", "video_frames",
-            "video_context", "video_note", "video_notes", "library_list", "library_search"}
+            "video_context", "video_note", "video_notes", "library_list", "library_search",\n            "video_skate"}
 
 
 async def main() -> int:

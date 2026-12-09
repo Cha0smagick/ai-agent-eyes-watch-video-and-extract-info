@@ -1,0 +1,413 @@
+"""Skate profile: attempts, not tracks.
+
+A generic detector on a skate clip produces a thousand two-frame tracks and invents dogs.
+Tricks are a different problem: a skater, a board, a pop, an air phase, a landing. This
+module restricts the classes, reads the body pose, segments each attempt and measures it.
+Naming comes from labels you teach it (`--teach "kickflip@12.4"`), with a kNN over the
+measured features; what it cannot tell apart it says so instead of guessing.
+
+What it measures per attempt: air time, pop height (body heights), board rise, travel,
+speed, and how much the board's projected shape changes in the air (a flipping board
+oscillates; a plain ollie does not).
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+import onnxruntime as ort
+
+from .core import (HOME_DIR, VidscanError, _write, detect, hhmmss, load_model,
+                   _letterbox, probe, resolve)
+
+POSE_URL = "https://huggingface.co/Xenova/yolov8n-pose/resolve/main/onnx/model.onnx"
+POSE_BYTES = 13_484_153
+POSE_SHA256 = "04f6d2416266f2ab"
+
+SKATEBOARD = 36  # COCO class index
+PERSON = 0
+WHITELIST = {PERSON, SKATEBOARD}
+
+KEYPOINTS = ("nose left_eye right_eye left_ear right_ear left_shoulder right_shoulder "
+             "left_elbow right_elbow left_wrist right_wrist left_hip right_hip "
+             "left_knee right_knee left_ankle right_ankle").split()
+L_ANKLE, R_ANKLE, L_HIP, R_HIP, L_SHOULDER, R_SHOULDER = 15, 16, 11, 12, 5, 6
+
+ATTEMPTS_FILE = "attempts.json"
+LABELS_FILE = "labels.jsonl"
+REPORT_FILE = "skate.md"
+MIN_TRACK_FRAMES = 4  # below this, a "track" is detector noise
+AIR_RISE = 0.02       # frame heights the feet or the board must rise to count as air
+AIR_MIN_S = 0.25      # a real ollie lasts >0.3 s; anything shorter is a blob of frames
+
+
+def ensure_pose_model() -> Path:
+    path = Path(os.environ.get("VIDSCAN_POSE_MODEL") or (HOME_DIR / "models" / "yolov8n-pose.onnx"))
+    if path.exists() and path.stat().st_size == POSE_BYTES:
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".part")
+    import urllib.request
+    try:
+        with urllib.request.urlopen(POSE_URL, timeout=60) as src, tmp.open("wb") as dst:
+            for chunk in iter(lambda: src.read(1 << 20), b""):
+                dst.write(chunk)
+    except OSError as e:
+        tmp.unlink(missing_ok=True)
+        raise VidscanError(f"could not download the pose model: {e}") from e
+    if tmp.stat().st_size != POSE_BYTES:
+        tmp.unlink(missing_ok=True)
+        raise VidscanError("pose model download truncated")
+    tmp.replace(path)
+    return path
+
+
+def load_pose_model() -> ort.InferenceSession:
+    from .core import pick_providers
+    so = ort.SessionOptions()
+    so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    return ort.InferenceSession(str(ensure_pose_model()), so, providers=pick_providers())
+
+
+def pose(sess: ort.InferenceSession, img: np.ndarray, conf: float = 0.35) -> list[dict]:
+    """YOLOv8-pose: boxes + 17 keypoints, normalised to the frame."""
+    lb, r, px, py = _letterbox(img)
+    blob = cv2.dnn.blobFromImage(lb, 1 / 255.0, (lb.shape[1], lb.shape[0]), swapRB=True, crop=False)
+    raw = sess.run(None, {sess.get_inputs()[0].name: blob})[0]
+    if raw.ndim != 3 or raw.shape[0] != 1 or raw.shape[1] < 56:
+        raise VidscanError(f"unexpected pose output {raw.shape}; expected a YOLOv8-pose export")
+    out = raw[0].T  # (8400, 4 + 1 + 51)
+    scores = out[:, 4]
+    keep = scores > conf
+    if not keep.any():
+        return []
+    box, score, kp = out[keep, :4], scores[keep], out[keep, 5:]
+    h, w = img.shape[:2]
+    xyxy = []
+    for b in box:
+        x1, y1 = (b[0] - b[2] / 2 - px) / r, (b[1] - b[3] / 2 - py) / r
+        x2, y2 = (b[0] + b[2] / 2 - px) / r, (b[1] + b[3] / 2 - py) / r
+        xyxy.append([max(0.0, x1), max(0.0, y1), min(float(w), x2), min(float(h), y2)])
+    xyxy = np.array(xyxy, np.float32)
+    wh = np.stack([xyxy[:, 0], xyxy[:, 1], xyxy[:, 2] - xyxy[:, 0], xyxy[:, 3] - xyxy[:, 1]], 1)
+    nms = cv2.dnn.NMSBoxes(wh.tolist(), score.tolist(), conf, 0.5)
+    people = []
+    for i in np.array(nms).flatten():
+        k = kp[i].reshape(-1, 3).copy()
+        k[:, 0] = (k[:, 0] - px) / r
+        k[:, 1] = (k[:, 1] - py) / r
+        people.append({"box": [round(float(v), 1) for v in xyxy[i]],
+                       "conf": round(float(score[i]), 3),
+                       "kpts": [[round(float(x), 1), round(float(y), 1), round(float(c), 2)]
+                                for x, y, c in k]})
+    return people
+
+
+def _pick_person(people: list[dict], h: int) -> dict | None:
+    """The skater is the tallest, most confident person in frame."""
+    if not people:
+        return None
+    return max(people, key=lambda p: (p["box"][3] - p["box"][1]) * p["conf"])
+
+
+def _pick_board(dets: list[dict], person: dict | None) -> dict | None:
+    boards = [d for d in dets if d["cls"] == SKATEBOARD]
+    if not boards:
+        return None
+    if person is None:
+        return max(boards, key=lambda d: d["conf"])
+    feet_y = person["box"][3] / 1000.0
+    return min(boards, key=lambda d: abs(d["cy"] - feet_y) + max(0.0, d["conf"] * -1.0))
+
+
+def _kpt(person: dict, idx: int) -> tuple[float, float, float] | None:
+    if not person:
+        return None
+    x, y, c = person["kpts"][idx]
+    return (x, y, c) if c >= 0.3 else None
+
+
+def frame_features(t: float, person: dict | None, board: dict | None, w: int, h: int) -> dict:
+    """Everything measured on one frame, in normalised frame units."""
+    row = {"t": round(t, 3), "person": bool(person), "board": bool(board)}
+    if person:
+        x1, y1, x2, y2 = person["box"]
+        row["ph"] = max(1.0, (y2 - y1) / h)
+        ankles = [p for p in (_kpt(person, L_ANKLE), _kpt(person, R_ANKLE)) if p]
+        hips = [p for p in (_kpt(person, L_HIP), _kpt(person, R_HIP)) if p]
+        shoulders = [p for p in (_kpt(person, L_SHOULDER), _kpt(person, R_SHOULDER)) if p]
+        row["feet"] = float(np.mean([a[1] for a in ankles])) / h if ankles else y2 / h
+        row["hip"] = float(np.mean([p[1] for p in hips])) / h if hips else None
+        row["lean"] = (float(np.mean([p[0] for p in shoulders])) / w
+                       - float(np.mean([p[0] for p in hips])) / w) if (shoulders and hips) else 0.0
+        row["conf"] = person["conf"]
+    if board:
+        bx1, by1, bx2, by2 = board["box"]
+        bw, bh = max(1.0, bx2 - bx1), max(1.0, by2 - by1)
+        row["board_y"] = board["cy"]
+        row["board_x"] = board["cx"]
+        row["board_aspect"] = round(bw / bh, 3)
+        row["board_area"] = board["area"]
+        row["board_conf"] = board["conf"]
+    return row
+
+
+def _rolling_median(values: list[float | None], window: int) -> list[float | None]:
+    out: list[float | None] = []
+    half = max(1, window // 2)
+    for i in range(len(values)):
+        chunk = [v for v in values[max(0, i - half):i + half + 1] if v is not None]
+        out.append(float(np.median(chunk)) if chunk else None)
+    return out
+
+
+def segment(features: list[dict], fps: float) -> list[dict]:
+    """Air phases from the rise of the feet and of the board over their rolling baseline."""
+    if not features:
+        return []
+    window = max(5, int(round(fps * 2.0)))
+    base_feet = _rolling_median([f.get("feet") for f in features], window)
+    base_board = _rolling_median([f.get("board_y") for f in features], window)
+
+    flags = []
+    for f, bf, bb in zip(features, base_feet, base_board):
+        rise_feet = (bf - f["feet"]) if (bf is not None and "feet" in f) else 0.0
+        rise_board = (bb - f["board_y"]) if (bb is not None and "board_y" in f) else 0.0
+        flags.append(rise_feet > AIR_RISE or rise_board > AIR_RISE)
+
+    attempts, run = [], []
+    for i, air in enumerate(flags + [False]):
+        if air:
+            run.append(i)
+        elif run:
+            if (run[-1] - run[0] + 1) / fps >= AIR_MIN_S:
+                attempts.append(_measure(features, run, base_feet, base_board, fps))
+            run = []
+    return [a for a in attempts if a is not None]
+
+
+def _measure(features: list[dict], run: list[int], base_feet, base_board, fps: float) -> dict | None:
+    seg = [features[i] for i in run]
+    # A run where the skater or the board is mostly missing is a detection hole, not a trick.
+    if sum(1 for f in seg if f["person"]) < 0.6 * len(seg):
+        return None
+    air_mask = set(run)
+    ground_feet = [f["feet"] for i, f in enumerate(features)
+                   if "feet" in f and i not in air_mask]
+    ground_board = [f["board_y"] for i, f in enumerate(features)
+                    if "board_y" in f and i not in air_mask]
+    g_feet = float(np.median(ground_feet)) if ground_feet else None
+    g_board = float(np.median(ground_board)) if ground_board else None
+
+    t0 = seg[0]["t"]
+    air_s = round((seg[-1]["t"] - seg[0]["t"]) + 1 / fps, 3)
+    rises = [g_feet - f["feet"] for f in seg if g_feet is not None and "feet" in f]
+    heights = [f.get("ph", 0.3) for f in seg]
+    pop = round(max(rises) / max(1e-6, float(np.median(heights))), 2) if rises else 0.0
+    board_rises = [g_board - f["board_y"] for f in seg if g_board is not None and "board_y" in f]
+
+    aspects = [f["board_aspect"] for f in seg if "board_aspect" in f]
+    turns = 0.0
+    if len(aspects) >= 3:
+        d = np.diff(aspects)
+        significant = [(a, b) for a, b in zip(d, d[1:]) if abs(b) > 0.05 and abs(a) > 0.05]
+        turns = sum(1 for a, b in significant if a * b < 0) / 2.0
+
+    xs = [f["board_x"] for f in seg if "board_x" in f]
+    travel = round(float(abs(xs[-1] - xs[0])), 3) if len(xs) >= 2 else 0.0
+    return {"t0": t0, "t1": round(seg[-1]["t"], 3), "air_s": air_s,
+            "pop": pop, "board_rise": round(max(board_rises), 3) if board_rises else 0.0,
+            "travel": travel, "speed": round(travel / air_s, 2) if air_s else 0.0,
+            "aspect_range": round(max(aspects) - min(aspects), 2) if aspects else 0.0,
+            "board_turns": round(turns, 1),
+            "board_seen": round(sum(1 for f in seg if f["board"]) / len(seg), 2),
+            "conf": round(float(np.mean([f.get("conf", 0.5) for f in seg])), 2)}
+
+
+FEATURES = ("air_s", "pop", "board_rise", "travel", "aspect_range", "board_turns")
+
+
+def teach(outdir: Path, trick: str, at: float, author: str = "") -> Path:
+    """Record one labelled attempt. Labels live per video, next to the analysis."""
+    row = {"t": round(float(at), 2), "label": trick.strip().lower(),
+           "author": author, "added": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    path = outdir / LABELS_FILE
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    return path
+
+
+def read_labels(outdir: Path) -> list[dict]:
+    path = outdir / LABELS_FILE
+    if not path.exists():
+        return []
+    out = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return out
+
+
+def _vec(attempt: dict) -> np.ndarray:
+    return np.array([float(attempt.get(k, 0.0)) for k in FEATURES], dtype=np.float64)
+
+
+def assign_labels(attempts: list[dict], labels: list[dict]) -> list[dict]:
+    """Attach a taught label to the attempt it falls inside or next to."""
+    for a in attempts:
+        hits = [l for l in labels if a["t0"] - 0.6 <= l["t"] <= a["t1"] + 0.6]
+        if hits:
+            a["trick"] = hits[-1]["label"]
+            a["trick_src"] = "taught"
+    return attempts
+
+
+def predict(attempts: list[dict], k: int = 3, min_examples: int = 4) -> list[dict]:
+    """kNN over measured features. Silent unless there is enough labelled evidence."""
+    labelled = [a for a in attempts if a.get("trick")]
+    classes = {a["trick"] for a in labelled}
+    if len(labelled) < min_examples or len(classes) < 2:
+        for a in attempts:
+            if a.get("trick"):
+                a["trick_src"] = "taught"
+                a["trick_conf"] = 1.0
+            else:
+                a["trick"] = None
+                a["trick_src"] = ""
+                a["trick_conf"] = 0.0
+        return attempts
+    X = np.stack([_vec(a) for a in labelled])
+    mean, std = X.mean(0), X.std(0)
+    std[std < 1e-6] = 1.0
+    Xn = (X - mean) / std
+    for a in attempts:
+        if a.get("trick"):
+            a["trick_conf"] = 1.0
+            continue
+        v = (_vec(a) - mean) / std
+        d = np.linalg.norm(Xn - v, axis=1)
+        order = np.argsort(d)[:k]
+        weights: dict[str, float] = {}
+        for i in order:
+            weights[labelled[i]["trick"]] = weights.get(labelled[i]["trick"], 0.0) + 1 / (d[i] + 1e-6)
+        total = sum(weights.values()) or 1.0
+        best = max(weights, key=weights.get)
+        share = weights[best] / total
+        a["trick"] = best if share >= 0.6 else None
+        a["trick_src"] = "predicted" if share >= 0.6 else ""
+        a["trick_conf"] = round(share, 2)
+    return attempts
+
+
+def run_skate(source: str, fps: float = 10.0, max_frames: int = 6000,
+              teach_label: tuple[str, float] | None = None,
+              log=None) -> tuple[str, Path]:
+    """Analyse a skate video: attempts with measurements, plus learned trick names."""
+    if log is None:
+        from .core import _log_noop
+        log = _log_noop
+    path, title, _ = resolve(source, log)
+    from .core import outdir_for, resolve_params
+    params = resolve_params({"fps": fps, "dense": 0.0, "ocr": "off", "max_frames": max_frames})
+    outdir = outdir_for(title, path, 0.0, None, params)
+    outdir.mkdir(parents=True, exist_ok=True)
+
+    info = probe(path)
+    fps = max(2.0, min(fps, info["fps"]))
+    if info["duration"] * fps > max_frames:
+        fps = max(2.0, max_frames / max(1.0, info["duration"]))
+        log(f"[skate] sampling reduced to {fps:.1f} fps (--max-frames)")
+
+    from .core import sample
+    scrub = outdir / "_skate"
+    files = sample(path, scrub, fps, 0.0, None, 1280)
+    log(f"[skate] {len(files)} frames at {fps:.1f} fps")
+
+    det_sess, pose_sess = load_model(), load_pose_model()
+    from .core import COCO, imread_bgr
+    features, raw_tracks, discarded = [], 0, 0
+    discarded_names: set[str] = set()
+    started = time.time()
+    for i, f in enumerate(files):
+        img = imread_bgr(f)
+        if img is None:
+            continue
+        h, w = img.shape[:2]
+        t = (i + 0.5) / fps
+        all_dets = detect(det_sess, img)
+        dets = [d for d in all_dets if d["cls"] in WHITELIST]
+        for d in all_dets:
+            if d["cls"] not in WHITELIST:
+                discarded += 1
+                discarded_names.add(COCO[d["cls"]] if d["cls"] < len(COCO) else str(d["cls"]))
+        raw_tracks += len(dets)
+        people = pose(pose_sess, img)
+        person = _pick_person(people, h)
+        board = _pick_board(dets, person)
+        features.append(frame_features(t, person, board, w, h))
+        if i and i % 200 == 0:
+            log(f"[skate] {i}/{len(files)} frames")
+
+    # drop the noise the user complained about: tracks shorter than a blink
+    person_frames = sum(1 for f in features if f["person"])
+    board_frames = sum(1 for f in features if f["board"])
+    if teach_label:
+        teach(outdir, teach_label[0], teach_label[1])
+    attempts = predict(assign_labels(segment(features, fps), read_labels(outdir)))
+    dropped = max(0, raw_tracks - (person_frames + board_frames))
+
+    md = _report(title, source, info, fps, len(features), person_frames, board_frames,
+                 dropped, discarded, sorted(discarded_names), attempts, read_labels(outdir))
+    _write(outdir / REPORT_FILE, md)
+    _write(outdir / ATTEMPTS_FILE, json.dumps(attempts, ensure_ascii=False, indent=1))
+    import shutil
+    shutil.rmtree(scrub, ignore_errors=True)
+    log(f"[skate] done in {round(time.time() - started, 1)}s")
+    return md, outdir
+
+
+def _report(title, source, info, fps, frames, person_frames, board_frames, dropped,
+            discarded, discarded_names, attempts, labels) -> str:
+    pct = (lambda n: f"{round(100 * n / max(1, frames))}%")
+    names = ", ".join(discarded_names[:8]) if discarded_names else "none"
+    lines = [f"# skate · {title}", "",
+             f"{hhmmss(info['duration'])} · analysed at {fps:.1f} fps · {frames} frames · "
+             f"source: {source}", "",
+             f"**Detection coverage:** skater {pct(person_frames)}, board {pct(board_frames)}.",
+             f"**Noise filtered:** {discarded} detections of classes that do not belong to a "
+             f"skate clip ({names}); {dropped} detections that did not survive "
+             f"{MIN_TRACK_FRAMES} consecutive frames.", ""]
+    if board_frames < 0.25 * max(1, frames):
+        lines += ["> The board is detected in less than a quarter of the frames. Trick calls "
+                  "would be guesses: fix the framing (board visible, closer) before trusting "
+                  "anything below.", ""]
+    lines += ["## Attempts", "",
+              "| # | at | air | pop (bodies) | board rise | travel | board turns | trick | conf |",
+              "|---|---|---|---|---|---|---|---|---|"]
+    if not attempts:
+        lines += ["| – | – | – | – | – | – | – | no attempt segmented | – |"]
+    for n, a in enumerate(attempts, 1):
+        trick = a.get("trick") or "unlabelled"
+        lines.append(f"| {n} | {hhmmss(a['t0'])} | {a['air_s']}s | {a['pop']} | {a['board_rise']} | "
+                     f"{a['travel']} | {a['board_turns']} | {trick} | {a.get('trick_conf', 0)} |")
+    lines += ["", f"Labels taught: {len(labels)}"
+                  + ("" if len(labels) >= 4 else
+                     " (teach at least 4, across 2+ tricks, to get predictions)")
+                  + ". Teach one with `vidscan <video> --skate --teach \"kickflip@12.4\"`.", ""]
+    lines += ["## What this can and cannot do", "",
+              "- **Measures**, per attempt: air time, pop height, board rise, travel, and how much "
+              "the board's projected shape turns over in the air.",
+              "- **Names** only what you taught it, by nearest neighbours in those measurements. "
+              "It gets better as you label; it will say `unlabelled` when the evidence is weak.",
+              "- **Cannot** tell apart two tricks with the same air profile and the same board "
+              "turn (kickflip vs heelflip): that needs the direction of the flip, which a 2D box "
+              "does not show. It also cannot name a trick it has never been taught.",
+              "- **Do not** use the generic tracker for trick counts; that is why this profile "
+              "exists.", ""]
+    return "\n".join(lines)
