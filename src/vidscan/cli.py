@@ -67,7 +67,8 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("source", nargs="?", help="http(s) URL or video file")
     ap.add_argument("--out", type=Path, help=f"output folder (default: {OUT_ROOT}/<slug>)")
-    ap.add_argument("--fps", type=float, default=1.0, help="scan rate in frames per second (default 1)")
+    ap.add_argument("--fps", type=float, default=None,
+                    help="scan rate in frames per second (default 1; 10 with --skate)")
     ap.add_argument("--dense", type=float, default=4.0,
                     help="extra rate inside action windows, 0 disables (default 4)")
     ap.add_argument("--cover", type=float, default=0.25,
@@ -127,14 +128,16 @@ def main() -> int:
                     print("error: --teach expects TRICK@mm:ss (e.g. kickflip@12.4)", file=sys.stderr)
                     return 2
                 label = (m.group(1), secs(m.group(2)))
-            report, outdir = run_skate(args.source, teach_label=label, out=args.out, log=print)
+            report, outdir = run_skate(args.source, fps=args.fps or 10.0,
+                                       max_frames=args.max_frames, teach_label=label,
+                                       out=args.out, log=print)
             print(report)
             print(f"\n[skate] written to {outdir / 'skate.md'}")
             return 0
         from .library import (append_note, note_key, note_path, note_lines, read_notes,
                               rebuild_library, refresh_context, source_of)
         if args.note or args.notes or args.context:
-            outdir = ensure(args.source, fps=args.fps, dense=args.dense, t0=0.0, t1=None,
+            outdir = ensure(args.source, fps=args.fps or 1.0, dense=args.dense, t0=0.0, t1=None,
                             ocr=args.ocr, ocr_interval=args.ocr_interval)
             local = source_of(outdir)
             key = note_key(local) if local else outdir.name
@@ -150,7 +153,7 @@ def main() -> int:
             print(refresh_context(outdir))
             return 0
         t0, t1 = parse_range(args.range)
-        markdown, outdir = run(args.source, args.out, args.fps, t0, t1, args.ocr,
+        markdown, outdir = run(args.source, args.out, args.fps or 1.0, t0, t1, args.ocr,
                                args.max_frames, args.dense, args.cover, args.ocr_interval)
     except VidscanError as e:
         print(f"error: {e}", file=sys.stderr)
