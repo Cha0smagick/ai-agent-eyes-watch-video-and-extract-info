@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.4.0 — runs anywhere MCP runs
+
+**Added**
+- `--transport streamable-http` (and `sse`) with `--host`/`--port`/`--path`, for clients that
+  connect over the network instead of spawning a process. Loopback by default, with a loud
+  warning if you bind anything else.
+- `docs/clients.md`: config blocks for opencode, Claude Desktop (three OS paths), Claude
+  Code, Cursor, Windsurf, Cline, Zed, generic JSON and HTTP, plus verification commands and
+  a symptom→cause table.
+- Progress heartbeats on `video_index` for clients that show progress; a silent no-op
+  everywhere else.
+- `scripts/check_http.py` and `scripts/check_clean_install.py`: the HTTP transport end to
+  end, and a wheel installed into a clean venv then called from another directory.
+- Compatibility tests: `Context` never appears as a client parameter, every tool returns
+  text, tool schemas survive a JSON round trip.
+
+**Verified with**
+- the Python SDK client over stdio and HTTP;
+- the official **MCP Inspector** (`tools/list` shows the ten tools, `ctx` absent);
+- an installed wheel in a fresh venv, invoked from a different working directory.
+
+**Known compatibility limits**
+- Text only: no MCP image content (frames are returned as paths), because not every client
+  renders images.
+- No prompts or resources, deliberately: the most conservative server shape.
+- Long calls are not cancellable from most clients; use `time_range` to bound the work.
+
 ## 0.3.0 — what was seen becomes a library
 
 The output stopped being a report and became context: markdown that outlives the run and

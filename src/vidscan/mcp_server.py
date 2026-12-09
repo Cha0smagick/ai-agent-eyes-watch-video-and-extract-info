@@ -6,12 +6,14 @@ and cached; later questions are instant.
 """
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import re
+import sys
 from pathlib import Path
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 
 from .core import (COCO, OUT_ROOT, VidscanError, __version__, ensure, hhmmss,
                    index_is_valid, parse_range)
@@ -88,19 +90,32 @@ def _error(e: Exception) -> str:
     return f"error: {e}"
 
 
+async def _progress(ctx, value: float, message: str) -> None:
+    """Heartbeat for clients that show progress. Silent no-op everywhere else."""
+    if ctx is None:
+        return
+    try:
+        await ctx.report_progress(value, 1.0, message)
+    except Exception:  # noqa: BLE001 - progress is cosmetic, never fail a call over it
+        pass
+
+
 @srv.tool()
 async def video_index(source: str, fps: float = 1.0, dense: float = 4.0,
-                      time_range: str = "", max_chars: int = 12000) -> str:
+                      time_range: str = "", max_chars: int = 12000,
+                      ctx: Context = None) -> str:
     """Full index of a video (URL or file): objects, tracks, activity windows, on-screen text.
 
     source: http(s) link or local path. fps: scan rate (1 = one frame per second).
     dense: extra rate inside action windows (0 disables). time_range: 'mm:ss-mm:ss'.
     max_chars: cap on the returned table; the full file path is always included.
     """
+    await _progress(ctx, 0.0, "building the index (the first run can take minutes)")
     try:
         outdir = await _ensure_async(source, fps, dense, time_range)
     except Exception as e:  # noqa: BLE001 - a tool must never take the server down
         return _error(e)
+    await _progress(ctx, 1.0, "ready")
     text = (outdir / "index.md").read_text(encoding="utf-8")
     body = text if len(text) <= max_chars else (
         text[:max_chars] + f"\n... [truncated, {len(text)} chars total]")
@@ -302,9 +317,32 @@ async def library_search(query: str, limit: int = 20) -> str:
     return "\n".join(out)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    """stdio by default (what desktop clients spawn); HTTP for clients that cannot."""
+    parser = argparse.ArgumentParser(
+        prog="vidscan-mcp",
+        description="vidscan MCP server. stdio for opencode/Claude/Cursor; "
+                    "streamable-http for clients that connect over the network.")
+    parser.add_argument("--transport", choices=("stdio", "sse", "streamable-http"),
+                        default="stdio")
+    parser.add_argument("--host", default="127.0.0.1", help="bind address for HTTP transports")
+    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--path", default="/mcp", help="HTTP path (streamable-http)")
+    args = parser.parse_args(argv)
+
     OUT_ROOT.mkdir(parents=True, exist_ok=True)
-    srv.run()
+    if args.transport == "stdio":
+        srv.run("stdio")
+        return
+    if args.host not in ("127.0.0.1", "localhost", "::1"):
+        print(f"warning: binding {args.host} exposes file-reading tools to the network. "
+              f"Anyone who can reach this port can ask vidscan to read local videos.",
+              file=sys.stderr)
+    if args.transport == "sse":
+        srv.run("sse", host=args.host, port=args.port)
+    else:
+        srv.run("streamable-http", host=args.host, port=args.port,
+                streamable_http_path=args.path)
 
 
 if __name__ == "__main__":

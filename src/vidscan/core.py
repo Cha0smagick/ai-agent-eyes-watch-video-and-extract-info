@@ -29,7 +29,7 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 HOME_DIR = Path(os.environ.get("VIDSCAN_HOME") or (Path.home() / ".vidscan"))
 MODEL_PATH = Path(os.environ.get("VIDSCAN_MODEL") or (HOME_DIR / "models" / "yolov8n.onnx"))

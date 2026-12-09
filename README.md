@@ -167,6 +167,10 @@ markdown on disk.
 
 ## MCP
 
+Any MCP client works: opencode, Claude Desktop, Claude Code, Cursor, Windsurf, Cline, Zed,
+or anything that speaks stdio. Full per-client configs, verification commands and
+symptom→cause table: **[docs/clients.md](docs/clients.md)**.
+
 ```json
 {
   "mcp": {
@@ -179,9 +183,19 @@ markdown on disk.
 }
 ```
 
-That block works in `opencode.json`. Claude Desktop uses the same shape under `mcpServers`
-with `"command": "vidscan-mcp", "args": []`. On Windows, or inside a venv where the entry
-point is not on PATH, put the absolute path from `where vidscan-mcp` in `command`.
+That block is opencode. Claude Desktop and Cursor use the same pair inside
+`"mcpServers"`; Claude Code is `claude mcp add vidscan -- vidscan-mcp`. On Windows GUI
+clients, use the absolute path from `where vidscan-mcp`.
+
+For clients that cannot spawn a process:
+
+```bash
+vidscan-mcp --transport streamable-http --host 127.0.0.1 --port 8000
+# endpoint: http://127.0.0.1:8000/mcp
+```
+
+There is no authentication: bind loopback only, or anyone who reaches the port can ask it
+to read local files.
 
 | Tool | Use |
 |---|---|
@@ -265,10 +279,12 @@ thread, so the server keeps answering.
 
 ```bash
 pip install -e ".[dev]"
-pytest -q -m "not integration"              # 31 logic tests, no network, no ffmpeg
+pytest -q -m "not integration"              # 43 logic tests, no network, no ffmpeg
 pytest -q                                   # + 3 integration tests (skip without ffmpeg)
 vidscan --selftest                          # model + OCR + cuts on a synthetic clip
-python scripts/check_mcp.py <url-or-file>   # real MCP handshake and all 5 tools
+python scripts/check_mcp.py <url-or-file>   # MCP handshake + all 10 tools over stdio
+python scripts/check_http.py                # HTTP transport end to end
+python scripts/check_clean_install.py       # wheel in a clean venv, called from another cwd
 python scripts/calibrate_cuts.py <clip...>  # cut-detector evidence
 python scripts/calibrate_ocr.py <folder>    # OCR trigger evidence
 ```
