@@ -12,7 +12,10 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Cha0smagick/ai-agent-eyes-watch-video-and-extract-info" alt="license: MIT"></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="python 3.10+">
   <img src="https://img.shields.io/badge/MCP-compatible-6E56CF" alt="MCP compatible">
+  <img src="https://img.shields.io/badge/made%20by-Cha0smagick%20Labs-F2B33D" alt="made by Cha0smagick Labs">
 </p>
+
+<p align="center"><sub>Made by and for <strong>Cha0smagick Labs</strong>.</sub></p>
 
 Point it at a YouTube link or a local file. It tells you what objects and people appear,
 **where**, **when**, **which way they move**, and reads **on-screen text** (HUD, score,
@@ -317,3 +320,7 @@ they are not distributed here. OCR by [RapidOCR](https://github.com/RapidAI/Rapi
 (Apache-2.0). If you need a fully permissive stack, swap the detector for a BSD-licensed
 one (SSDLite or DETR from torchvision export cleanly to ONNX); accuracy on small objects
 will drop.
+
+---
+
+<p align="center"><sub>Built by and for <strong>Cha0smagick Labs</strong>.</sub></p>

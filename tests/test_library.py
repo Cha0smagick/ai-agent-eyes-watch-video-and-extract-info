@@ -89,6 +89,12 @@ def test_refresh_context_picks_up_a_new_note(tmp_path):
     assert "00:05 gol" in md
 
 
+def test_context_carries_the_credit_line():
+    md = lib.build_context(_summary(), [], [_frame(0.5, [0])], "")
+    assert "Cha0smagick Labs" in md
+    assert len(md) <= lib.CONTEXT_BUDGET + 200
+
+
 def test_summary_counts_only_confident_objects():
     pkg = {"frames": [_frame(0.5, [0], conf=0.9), _frame(1.5, [7], conf=0.31)],
            "tracks": [], "elapsed": 1.0, "info": {"duration": 2.0, "width": 10, "height": 10}}

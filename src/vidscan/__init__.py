@@ -1,4 +1,7 @@
-"""vidscan — local, zero-token video perception for AI agents."""
+"""vidscan — local, zero-token video perception for AI agents.
+
+Made by and for Cha0smagick Labs.
+"""
 
 from .core import (
     ACTIVITY_CONF,

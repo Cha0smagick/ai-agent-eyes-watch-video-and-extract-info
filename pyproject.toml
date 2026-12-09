@@ -9,7 +9,8 @@ description = "Local, zero-token eyes for AI agents: objects, tracks, motion and
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-authors = [{ name = "Cha0smagick" }]
+authors = [{ name = "Cha0smagick Labs" }]
+maintainers = [{ name = "Cha0smagick Labs" }]
 keywords = ["mcp", "video", "computer-vision", "yolov8", "ocr", "agents", "opencode"]
 classifiers = [
   "Programming Language :: Python :: 3",

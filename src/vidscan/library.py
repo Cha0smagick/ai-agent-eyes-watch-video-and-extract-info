@@ -147,6 +147,7 @@ def build_context(summary: dict, tracks: list[dict], frames: list[dict], notes: 
     if body.strip():
         lines += ["**Notes:**", body, ""]
     out = "\n".join(lines)
+    out += "\n\n— vidscan · Cha0smagick Labs"
     if len(out) > CONTEXT_BUDGET:
         out = out[:CONTEXT_BUDGET] + "\n... [truncated; full data in detections.jsonl]"
     return out
