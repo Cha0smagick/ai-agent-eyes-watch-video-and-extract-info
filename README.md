@@ -128,17 +128,40 @@ vidscan --doctor | --selftest | --version
 | `--ocr` | `cuts` | `cuts` only on scene changes, `all` every frame, `off` |
 | `--ocr-interval` | 0 | also read text every N seconds |
 | `--max-frames` | 20000 | hard cap on sampled frames |
-| `--out` | `vidscan-out/<slug>` | output folder |
+| `--out` | `$VIDSCAN_HOME/out/<slug>` | output folder |
+| `--context` | — | print the digest and exit |
+| `--note TEXT` | — | append a finding to `notes.md` and exit |
+| `--notes` | — | print the findings |
+| `--library` | — | print the library table |
+| `--find TEXT` | — | search the library |
 
-Output:
+Output lands in a **shared library** (`~/.vidscan/out`, override with `--out` or
+`VIDSCAN_OUT`), one folder per video and parameter set:
 
 | File | Content |
 |---|---|
+| `context.md` | **the digest** — objects, movement, deduplicated on-screen text, notes. Paste this |
+| `notes.md` | append-only findings written by agents; never overwritten by a re-run |
+| `summary.json` | machine-readable stats, used to build the library table |
 | `index.md` | activity windows (objects as % of frames, motion, camera, cuts), track table, OCR timeline |
 | `detections.jsonl` | one line per frame: boxes, class, confidence, normalised centre, track id, optical flow, the cut signals that decided `cut`, text |
 | `tracks.json` | trajectories with full path |
 | `meta.json` | source and parameters, used to invalidate the cache |
 | `frames/` | the sampled frames, so the agent can look |
+
+And one index over everything perceived so far:
+
+```bash
+vidscan --library            # table of every video, with note counts
+vidscan --find penalti       # search titles, sources and notes
+vidscan <video> --context    # the digest, notes included
+vidscan <video> --note "12:34 gol del local"   # record a finding
+```
+
+**Why this is the point:** a video is perceived once. Everything an agent concludes is
+written to `notes.md`, and the next agent reads it instead of watching again. That is the
+corpus — sports events, speedrun splits, whatever the video shows — and it is plain
+markdown on disk.
 
 ## MCP
 
@@ -160,11 +183,31 @@ point is not on PATH, put the absolute path from `where vidscan-mcp` in `command
 
 | Tool | Use |
 |---|---|
+| `video_context(source, max_chars)` | compact digest to paste as context (objects, movement, text, notes) |
 | `video_index(source, fps, dense, time_range, max_chars)` | full index; builds and caches |
 | `video_text(source, pattern, time_range)` | on-screen text, regex filterable |
 | `video_tracks(source, label, min_seg)` | trajectories: where, when, which way |
 | `video_events(source, t0, t1, label)` | frame-by-frame detail for one range |
 | `video_frames(source, t0, t1, n)` | image paths to look at with native vision |
+| `video_note(source, text, author)` | persist a finding; never overwritten |
+| `video_notes(source)` | read what other agents concluded |
+| `library_list()` | everything perceived so far |
+| `library_search(query, limit)` | find videos and findings by text |
+
+### OpenCode: skill, commands, agents
+
+The repo ships an agent skill and three commands, so this is native rather than a script:
+
+- skill `vidscan` → tells any agent when to use it and in what order, including the recipes
+  for a sports match and a speedrun.
+- `/ver-video <link>` → analyse and leave findings in the library.
+- `/nota-video <link> <texto>` → append one finding with its timestamp.
+- `/biblioteca [consulta]` → list or search what was already perceived.
+
+Copy `skills/vidscan/SKILL.md` and the three `commands/*.md` from this repo into
+`~/.config/opencode/` (or keep them in `.opencode/` inside a project) and any agent gets
+them. Several agents can work on different videos at once: each output folder has its own
+lock, notes are append-only, and every agent reads the same library.
 
 `label` takes COCO class names: `person`, `sports ball`, `car`, `dog`…
 
@@ -176,11 +219,13 @@ thread, so the server keeps answering.
 
 | Var | Default | Meaning |
 |---|---|---|
-| `VIDSCAN_HOME` | `~/.vidscan` | model and download cache |
-| `VIDSCAN_OUT` | `./vidscan-out` | where indexes are written |
+| `VIDSCAN_HOME` | `~/.vidscan` | model, download cache and the default output |
+| `VIDSCAN_OUT` | `$VIDSCAN_HOME/out` | where per-video folders are written (shared by every agent) |
+| `VIDSCAN_LIBRARY` | `$VIDSCAN_HOME/library` | the library table and its jsonl log |
 | `VIDSCAN_PROVIDER` | auto | force an onnxruntime provider |
 | `VIDSCAN_MODEL` | `$VIDSCAN_HOME/models/yolov8n.onnx` | custom model path |
 | `VIDSCAN_FONT` | system font | font used by the self-test clip |
+| `VIDSCAN_ALLOW_PRIVATE` | unset | `1` allows loopback/private URLs |
 
 ## Troubleshooting
 

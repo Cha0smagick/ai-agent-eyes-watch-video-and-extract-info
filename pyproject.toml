@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vidscan-mcp"
-version = "0.2.1"
+version = "0.3.0"
 description = "Local, zero-token eyes for AI agents: objects, tracks, motion and on-screen text from any video"
 readme = "README.md"
 requires-python = ">=3.10"

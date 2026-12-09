@@ -1,7 +1,7 @@
-"""Prueba de integracion real: arranca el servidor MCP por stdio y usa sus 5 herramientas.
+"""Prueba de integracion real: arranca el servidor MCP por stdio y usa sus herramientas.
 
 Uso:  python scripts/check_mcp.py [url-o-archivo-de-video]
-Sin argumento solo verifica el handshake y tools/list.
+Sin argumento verifica el handshake y tools/list.
 """
 import asyncio
 import sys
@@ -9,7 +9,8 @@ import sys
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-EXPECTED = {"video_index", "video_text", "video_tracks", "video_events", "video_frames"}
+EXPECTED = {"video_index", "video_text", "video_tracks", "video_events", "video_frames",
+            "video_context", "video_note", "video_notes", "library_list", "library_search"}
 
 
 async def main() -> int:
@@ -28,7 +29,13 @@ async def main() -> int:
                      ("video_text", {"source": video}),
                      ("video_tracks", {"source": video}),
                      ("video_events", {"source": video, "t0": 1, "t1": 3}),
-                     ("video_frames", {"source": video, "t0": 0, "t1": 20, "n": 3})]
+                     ("video_frames", {"source": video, "t0": 0, "t1": 20, "n": 3}),
+                     ("video_context", {"source": video}),
+                     ("video_note", {"source": video, "text": "check_mcp: nota de prueba",
+                                     "author": "check_mcp"}),
+                     ("video_notes", {"source": video}),
+                     ("library_list", {}),
+                     ("library_search", {"query": "check_mcp"})]
             for name, args in calls:
                 res = await s.call_tool(name, args)
                 txt = res.content[0].text if res.content else ""

@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.3.0 — what was seen becomes a library
+
+The output stopped being a report and became context: markdown that outlives the run and
+that a second agent can read without watching the video again.
+
+**Added**
+- `context.md` per video: digest of objects, movement, deduplicated on-screen text and
+  notes, capped at 8 000 characters. `video_context` serves it over MCP.
+- `notes.md` per video: append-only findings, `- [date] (author) text`. Re-indexing never
+  touches it. `append_note` refreshes the digest so notes appear immediately.
+- `summary.json` per video and a global library at `VIDSCAN_LIBRARY`:
+  `library.md` (one row per video, note count) + `library.jsonl` (append-only log).
+- CLI: `--context`, `--note`, `--notes`, `--library`, `--find`.
+- MCP grows to ten tools: `video_context`, `video_note`, `video_notes`, `library_list`,
+  `library_search`.
+- HUD deduplication: `MARCADOR 10 - 2`, `11 - 2`, `12 - 3` collapse into one shape with a
+  count instead of flooding the digest.
+- OpenCode integration shipped in the repo: `skills/vidscan/SKILL.md` (when to use it, the
+  loop, recipes for a match and a speedrun) and three commands: `/ver-video`,
+  `/nota-video`, `/biblioteca`.
+
+**Changed**
+- Default output moved from `./vidscan-out` to `$VIDSCAN_HOME/out`, so every agent and
+  project shares one corpus. `--out` and `VIDSCAN_OUT` still override it.
+- A run also refreshes the library table; failing to do so never fails the run.
+
 ## 0.2.1 — audit round two
 
 Three failure modes that produced a perfect-looking answer with false content.

@@ -221,6 +221,83 @@ async def video_frames(source: str, t0: float = 0.0, t1: float = 0.0, n: int = 6
                      for f in rows[::step][:n])
 
 
+@srv.tool()
+async def video_context(source: str, max_chars: int = 8000) -> str:
+    """Compact digest of what the video shows: objects, movement, on-screen text, notes.
+
+    This is the one to paste as context. Cheaper than the full index; the full tables
+    remain in index.md and detections.jsonl.
+    """
+    try:
+        outdir = await _ensure_async(source, 1.0, 4.0, "")
+        from .library import refresh_context
+        text = await asyncio.to_thread(refresh_context, outdir)
+    except Exception as e:  # noqa: BLE001
+        return _error(e)
+    if not text:
+        return f"no context.md yet for {outdir}; run video_index first"
+    if len(text) > max_chars:
+        text = text[:max_chars] + "\n... [truncated]"
+    return f"{text}\n\nfolder: {outdir}"
+
+
+@srv.tool()
+async def video_note(source: str, text: str, author: str = "") -> str:
+    """Record a finding about a video. Appended to notes.md and never overwritten.
+
+    Use it to persist what you concluded (a goal at mm:ss, a personal best, a bug, a
+    quote) so other agents can read it later without watching the video again.
+    """
+    try:
+        outdir = await _ensure_async(source, 1.0, 4.0, "")
+        from .library import append_note, rebuild_library
+        path = append_note(outdir, text, author)
+        rebuild_library()
+    except Exception as e:  # noqa: BLE001
+        return _error(e)
+    return f"saved to {path}"
+
+
+@srv.tool()
+async def video_notes(source: str) -> str:
+    """Read the findings other agents recorded for this video."""
+    try:
+        outdir = await _ensure_async(source, 1.0, 4.0, "")
+        from .library import read_notes
+    except Exception as e:  # noqa: BLE001
+        return _error(e)
+    return read_notes(outdir) or "no notes yet for this video"
+
+
+@srv.tool()
+async def library_list() -> str:
+    """Everything already perceived, newest first, with where each one lives on disk."""
+    try:
+        from .library import LIBRARY_DIR, rebuild_library
+        path = await asyncio.to_thread(rebuild_library)
+    except Exception as e:  # noqa: BLE001
+        return _error(e)
+    return f"{path.read_text(encoding='utf-8')}\n\nlibrary: {LIBRARY_DIR}"
+
+
+@srv.tool()
+async def library_search(query: str, limit: int = 20) -> str:
+    """Search perceived videos and recorded findings by title, source, object or note text."""
+    try:
+        from .library import search_library
+        hits = await asyncio.to_thread(search_library, query, max(1, min(limit, 50)))
+    except Exception as e:  # noqa: BLE001
+        return _error(e)
+    if not hits:
+        return f"nothing in the library matches {query!r}"
+    out = [f"{len(hits)} matches for {query!r}"]
+    for h in hits:
+        out.append(f"\n{h['title']} · {hhmmss(h['duration'])} · {h['cuts']} cuts · {h['folder']}")
+        for line in h.get("note_matches", []):
+            out.append(f"  {line.strip()}")
+    return "\n".join(out)
+
+
 def main() -> None:
     OUT_ROOT.mkdir(parents=True, exist_ok=True)
     srv.run()

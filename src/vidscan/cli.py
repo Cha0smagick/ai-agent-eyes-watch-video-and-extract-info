@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import sys
 from pathlib import Path
 
 from .core import (HOME_DIR, MODEL_PATH, OUT_ROOT, VidscanError, __version__,
-                   ensure_model, load_model, parse_range, run, selftest)
+                   ensure, ensure_model, hhmmss, load_model, parse_range, run, selftest)
 
 
 def doctor() -> int:
@@ -77,6 +78,12 @@ def main() -> int:
                     help="also read text every N seconds (0 = only on cuts). Useful for HUDs.")
     ap.add_argument("--max-frames", type=int, default=20000,
                     help="hard cap on sampled frames (default 20000)")
+    ap.add_argument("--context", action="store_true",
+                    help="print context.md (compact digest to paste as context) and exit")
+    ap.add_argument("--note", metavar="TEXT", help="append a finding to notes.md and exit")
+    ap.add_argument("--notes", action="store_true", help="print notes.md for the video")
+    ap.add_argument("--library", action="store_true", help="print the shared library index")
+    ap.add_argument("--find", metavar="TEXT", help="search the library by title, source or note")
     ap.add_argument("--selftest", action="store_true", help="offline self-check (tracker, cuts, model, OCR)")
     ap.add_argument("--doctor", action="store_true", help="check dependencies and model")
     ap.add_argument("--version", action="version", version=f"vidscan {__version__}")
@@ -86,10 +93,41 @@ def main() -> int:
         return doctor()
     if args.selftest:
         return selftest()
+    if args.library:
+        from .library import LIBRARY_DIR, rebuild_library
+        print(rebuild_library().read_text(encoding="utf-8"))
+        print(f"\nlibrary: {LIBRARY_DIR}")
+        return 0
+    if args.find:
+        from .library import search_library
+        hits = search_library(args.find)
+        if not hits:
+            print("nothing in the library matches that")
+            return 1
+        for h in hits:
+            print(f"{h['title']} · {hhmmss(h['duration'])} · {h['cuts']} cuts · {h['folder']}")
+            for line in h.get("note_matches", []):
+                print(f"    {line.strip()}")
+        return 0
     if not args.source:
         ap.print_help()
         return 2
     try:
+        from .library import append_note, notes_path, read_notes, rebuild_library, refresh_context
+        if args.note or args.notes or args.context:
+            outdir = ensure(args.source, fps=args.fps, dense=args.dense, t0=0.0, t1=None,
+                            ocr=args.ocr, ocr_interval=args.ocr_interval)
+            if args.note:
+                author = os.environ.get("OPENCODE_AGENT", "")
+                path = append_note(outdir, args.note, author)
+                print(f"nota añadida a {path}")
+                rebuild_library()
+                return 0
+            if args.notes:
+                print(read_notes(outdir) or f"sin notas todavía: {notes_path(outdir)}")
+                return 0
+            print(refresh_context(outdir))
+            return 0
         t0, t1 = parse_range(args.range)
         markdown, outdir = run(args.source, args.out, args.fps, t0, t1, args.ocr,
                                args.max_frames, args.dense, args.cover, args.ocr_interval)

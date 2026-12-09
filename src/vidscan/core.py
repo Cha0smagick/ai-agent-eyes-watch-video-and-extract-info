@@ -29,12 +29,12 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
 
 HOME_DIR = Path(os.environ.get("VIDSCAN_HOME") or (Path.home() / ".vidscan"))
 MODEL_PATH = Path(os.environ.get("VIDSCAN_MODEL") or (HOME_DIR / "models" / "yolov8n.onnx"))
 DOWNLOAD_CACHE = HOME_DIR / "cache"
-OUT_ROOT = Path(os.environ.get("VIDSCAN_OUT") or (Path.cwd() / "vidscan-out"))
+OUT_ROOT = Path(os.environ.get("VIDSCAN_OUT") or (HOME_DIR / "out"))
 
 MODEL_URL = "https://huggingface.co/kshitijjjjjjjjjjjjjjjj/yolov8n-coco-onnx/resolve/main/yolov8n.onnx"
 MODEL_BYTES = 12_851_145  # published size; a cheap integrity check
@@ -801,6 +801,14 @@ def run(source: str, out: Path | None = None, fps: float = 1.0, t0: float = 0.0,
                 (pkg["scratch"] / f["file"]).replace(dst)
             # index.md and meta.json last: their presence means the run finished
             _write(outdir / "index.md", md)
+            from .library import SUMMARY_FILE, rebuild_library, summarize_pkg, write_context
+            summary = summarize_pkg(pkg, title, source)
+            _write(outdir / SUMMARY_FILE, json.dumps(summary, ensure_ascii=False, indent=1))
+            write_context(outdir, summary, pkg["tracks"], pkg["frames"])
+            try:
+                rebuild_library()
+            except OSError:
+                pass  # the library is a convenience: never fail a run over it
             _write(outdir / "meta.json",
                    json.dumps({"source": str(path), "params": params,
                                "file": {"size": path.stat().st_size,
