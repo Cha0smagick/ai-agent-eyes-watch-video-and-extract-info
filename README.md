@@ -38,8 +38,12 @@ A 2-minute test clip: 240 frames, detection + tracks + OCR in **~37 s, 0 € of 
 
 ## Install
 
+Not on PyPI yet — build from source:
+
 ```bash
-pip install vidscan-mcp
+git clone https://github.com/Cha0smagick/ai-agent-eyes-watch-video-and-extract-info
+cd ai-agent-eyes-watch-video-and-extract-info
+pip install -e .
 ```
 
 External binaries (not pip-installable):
@@ -106,7 +110,9 @@ Output in `vidscan-out/<slug>/`:
 ```
 
 That block works in `opencode.json`. For Claude Desktop use
-`"command": "vidscan-mcp", "args": []` under `mcpServers`.
+`"command": "vidscan-mcp", "args": []` under `mcpServers`. Windows and venvs where the
+entry point is not on PATH: put the absolute path to `vidscan-mcp.exe` (`where vidscan-mcp`)
+inside `command`.
 
 | Tool | Use |
 |---|---|
