@@ -13,7 +13,8 @@ from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 
-from .core import COCO, OUT_ROOT, VidscanError, __version__, ensure, hhmmss, parse_range
+from .core import (COCO, OUT_ROOT, VidscanError, __version__, ensure, hhmmss,
+                   index_is_valid, parse_range)
 
 srv = MCPServer(
     "vidscan",
@@ -39,9 +40,18 @@ def _dir(source: str, fps: float = 1.0, dense: float = 4.0, time_range: str = ""
         raise VidscanError("source is empty: pass a URL or a file path")
     t0, t1 = parse_range(time_range)
     key = f"{source}|{fps}|{dense}|{t0}|{t1}"
-    cached = _CACHE.get(key)
-    if cached and (cached / "index.md").exists():
-        return cached
+    hit = _CACHE.get(key)
+    if hit is not None:
+        # Revalidate locally (no network, no yt-dlp startup): the folder digest already
+        # guarantees the parameters match, this catches deleted or replaced output.
+        try:
+            saved = json.loads((hit / "meta.json").read_text(encoding="utf-8"))
+            local = Path(saved["source"])
+            if local.exists() and index_is_valid(hit, saved["source"], saved["params"],
+                                                 local.stat()):
+                return hit
+        except (OSError, ValueError, KeyError):
+            pass
     out = ensure(source, fps=fps, dense=dense, t0=t0, t1=t1)
     _CACHE[key] = out
     return out
@@ -89,7 +99,7 @@ async def video_index(source: str, fps: float = 1.0, dense: float = 4.0,
     """
     try:
         outdir = await _ensure_async(source, fps, dense, time_range)
-    except VidscanError as e:
+    except Exception as e:  # noqa: BLE001 - a tool must never take the server down
         return _error(e)
     text = (outdir / "index.md").read_text(encoding="utf-8")
     body = text if len(text) <= max_chars else (
@@ -108,7 +118,7 @@ async def video_text(source: str, pattern: str = "", time_range: str = "",
         # The range is only a filter: building a separate index for it would re-scan the
         # whole video for nothing (measured: the full scan already dominates).
         outdir = await _ensure_async(source, 1.0, 4.0, "")
-    except VidscanError as e:
+    except Exception as e:  # noqa: BLE001 - a tool must never take the server down
         return _error(e)
     if len(pattern) > 200:
         return "error: pattern too long (200 characters max)"
@@ -121,6 +131,7 @@ async def video_text(source: str, pattern: str = "", time_range: str = "",
     lines = await asyncio.to_thread(_match_text, outdir, t0, end, rx)
     if not lines:
         return "no on-screen text found in that range (or OCR was disabled)"
+    max_lines = max(1, min(max_lines, 2000))
     more = f"\n... [{len(lines) - max_lines} more lines]" if len(lines) > max_lines else ""
     return f"{len(lines)} lines with text\n" + "\n".join(lines[:max_lines]) + more
 
@@ -145,11 +156,12 @@ async def video_tracks(source: str, label: str = "", min_seg: float = 1.5,
     """
     try:
         outdir = await _ensure_async(source, 1.0, 4.0, "")
-    except VidscanError as e:
+    except Exception as e:  # noqa: BLE001 - a tool must never take the server down
         return _error(e)
     tracks = sorted((t for t in _tracks(outdir)
                      if t["seg"] >= min_seg and (not label or t["cls"] == label)),
                     key=lambda t: -t["seg"])
+    max_tracks = max(1, min(max_tracks, 200))
     if not tracks:
         suffix = f" for '{label}'" if label else ""
         return f"no tracks with seg >= {min_seg}s{suffix}"
@@ -169,9 +181,10 @@ async def video_events(source: str, t0: float = 0.0, t1: float = 0.0, label: str
     """
     try:
         outdir = await _ensure_async(source, 1.0, 4.0, "")
-    except VidscanError as e:
+    except Exception as e:  # noqa: BLE001 - a tool must never take the server down
         return _error(e)
     end = t1 if t1 > 0 else float("inf")
+    max_lines = max(1, min(max_lines, 2000))
     lines = []
     for frame in _rows(outdir):
         if not (t0 <= frame["t"] <= end):
@@ -196,15 +209,16 @@ async def video_frames(source: str, t0: float = 0.0, t1: float = 0.0, n: int = 6
     """Paths to n images spread across the range, so you can look at them with your own vision."""
     try:
         outdir = await _ensure_async(source, 1.0, 4.0, "")
-    except VidscanError as e:
+    except Exception as e:  # noqa: BLE001 - a tool must never take the server down
         return _error(e)
     end = t1 if t1 > 0 else float("inf")
     rows = [f for f in _rows(outdir) if t0 <= f["t"] <= end]
     if not rows:
         return "no frames in that range"
-    step = max(1, len(rows) // max(1, n))
+    n = max(1, min(n, 20))
+    step = max(1, len(rows) // n)
     return "\n".join(f"{hhmmss(f['t'])} {outdir / 'frames' / f['file']}"
-                     for f in rows[::step][:max(1, n)])
+                     for f in rows[::step][:n])
 
 
 def main() -> None:

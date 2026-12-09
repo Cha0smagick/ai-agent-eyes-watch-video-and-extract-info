@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.2.1 — audit round two
+
+Three failure modes that produced a perfect-looking answer with false content.
+
+**Fixed (would break)**
+- **Non-ASCII paths produced an empty index.** OpenCV's `imread`/`imwrite` use ANSI paths
+  on Windows, so `C:\Users\José\...` or `D:\VÍDEOS\...` silently failed on every frame and
+  cached an index with no objects and no text. Frames now go through
+  `imdecode`/`encode`+`tofile`, OCR receives the decoded array, and a run that cannot
+  decode any frame fails loudly instead of writing an empty index.
+- **A replaced video returned the old index.** Validity now includes the source's size and
+  mtime, not just its path.
+- **Tracks were bridged across scene cuts**, inventing a trajectory between two unrelated
+  subjects standing in the same place. The tracker is flushed on every cut.
+
+**Fixed (would cost)**
+- `_is_playable` no longer deletes a good download when only `ffprobe` is missing.
+- Ctrl-C cleans its scratch directory (`BaseException`, not `Exception`), and stale
+  `_raw-*` folders are purged at the start of a run.
+- The lock records its pid, is refreshed every 100 frames, and is only considered stale
+  after six hours or when the process is gone.
+- Re-indexing while a frame is open returns an actionable error instead of a traceback and
+  a half-written output folder.
+- The output folder now carries a digest of the parameters, so `video_index(fps=2)` and
+  `video_tracks()` cannot overwrite each other; cached folders are revalidated.
+- On-screen text on a timer is no longer suppressed by the perceptual hash (a one-digit
+  HUD change barely moves an 8x8 hash).
+- MCP reply sizes have hard ceilings (`max_lines` 2000, `max_tracks` 200, frames 20).
+- Truncation in `index.md` is labelled instead of looking complete.
+
+**Minor**
+- NMS is per class (`NMSBoxesBatched`), so a chair under a person survives.
+- SSRF guard also rejects decimal/hex/short IPv4 literals.
+- Download cache recognises any container extension, not just `.mp4`.
+- `probe` reports the shown orientation for rotated videos.
+- OCR no longer runs in the dense pass when OCR is disabled.
+
 ## 0.2.0 — calibration and hardening
 
 Measured, not guessed. The scene-cut detector was rebuilt after it produced 11 false

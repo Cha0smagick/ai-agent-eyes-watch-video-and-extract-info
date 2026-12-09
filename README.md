@@ -203,6 +203,7 @@ thread, so the server keeps answering.
 - Tiny fast objects (a football at 1 fps) get lost. `--dense 5 --cover 0.5` helps a lot but
   this is not a dedicated sports tracker.
 - Cuts between visually identical frames are not detected (see the calibration table).
+- On Windows, folders and user names with accents work; the fix is covered by a test.
 - Audio is only read through YouTube subtitles (via yt-dlp, occasionally rate-limited).
   There is no speech-to-text of its own.
 - Long videos mean long downloads on a slow link. Downloads are cached and never repeated.

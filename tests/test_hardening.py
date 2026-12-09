@@ -152,6 +152,8 @@ def test_ensure_rebuilds_when_output_is_incomplete(tmp_path, monkeypatch):
             (out / name).write_text("x", encoding="utf-8")
         (out / "meta.json").write_text(
             json.dumps({"source": str(tmp_path / "src.mp4"),
+                        "file": {"size": (tmp_path / "src.mp4").stat().st_size,
+                                 "mtime_ns": (tmp_path / "src.mp4").stat().st_mtime_ns},
                         "params": core.resolve_params({})}), encoding="utf-8")
         return "x", out
 
@@ -194,3 +196,75 @@ def test_tracker_survives_two_frames_with_the_same_timestamp():
     tr.step(1.0, [{"cls": 0, "conf": 0.9, "box": [0, 0, 10, 10], "cx": .1, "cy": .1, "area": .1}])
     assert len(tr.tracks) == 1
     assert len(tr.tracks[1]["path"]) == 2
+
+
+def test_tracker_flush_does_not_bridge_a_scene_cut():
+    tr = Tracker()
+    for i in range(3):
+        tr.step(float(i), [{"cls": 0, "conf": 0.9, "box": [100, 100, 180, 180],
+                            "cx": .4, "cy": .5, "area": .1}])
+    tr.flush()
+    assert not tr.tracks and len(tr.done) == 1
+    tr.step(3.0, [{"cls": 0, "conf": 0.9, "box": [100, 100, 180, 180],
+                   "cx": .4, "cy": .5, "area": .1}])
+    new_id = next(iter(tr.tracks))
+    assert tr.tracks[new_id]["first"] == 3.0, "a new track must start after the cut"
+
+
+def test_imread_handles_a_non_ascii_path(tmp_path):
+    folder = tmp_path / "v\u00eddeos \u00f1and\u00fa"
+    folder.mkdir()
+    target = folder / "f\u00f3to.jpg"
+    img = np.full((24, 32, 3), 7, np.uint8)
+    ok, buf = cv2.imencode(".jpg", img)
+    assert ok
+    buf.tofile(str(target))
+    read = core.imread_bgr(target)
+    assert read is not None and read.shape == (24, 32, 3)
+
+
+def test_check_url_blocks_numeric_and_hex_forms():
+    for url in ("http://2130706433/", "http://0x7f000001/", "http://127.1/"):
+        with pytest.raises(VidscanError):
+            resolve(url)
+
+
+def test_cache_is_invalidated_when_the_file_changes(tmp_path, monkeypatch):
+    calls = []
+    src = tmp_path / "src.mp4"
+
+    def fake_run(source, out, *a, **k):
+        calls.append(source)
+        out.mkdir(parents=True, exist_ok=True)
+        for name in ("index.md", "detections.jsonl", "tracks.json"):
+            (out / name).write_text("x", encoding="utf-8")
+        (out / "meta.json").write_text(json.dumps({
+            "source": str(src), "params": core.resolve_params({}),
+            "file": {"size": src.stat().st_size, "mtime_ns": src.stat().st_mtime_ns},
+        }), encoding="utf-8")
+        return "x", out
+
+    monkeypatch.setattr(core, "OUT_ROOT", tmp_path / "out")
+    monkeypatch.setattr(core, "resolve", lambda s, *a, **k: (src, "t", {}))
+    monkeypatch.setattr(core, "run", fake_run)
+    src.write_bytes(b"version one")
+
+    ensure("src.mp4")
+    ensure("src.mp4")
+    assert len(calls) == 1
+    src.write_bytes(b"version two, different length")
+    ensure("src.mp4")
+    assert len(calls) == 2, "a replaced file must invalidate the index"
+
+
+def test_ocr_timer_forces_a_read_even_if_frames_look_identical(tmp_path):
+    files = []
+    for i in range(3):
+        p = tmp_path / f"{i}.jpg"
+        cv2.imwrite(str(p), np.full((60, 80, 3), 40, np.uint8))
+        files.append(p)
+    calls = []
+    metas = perceive(files, lambda i: float(i), "t", FakeSession(yolo_output([])), FakeFlow(),
+                     lambda img: (calls.append(1), ("", None))[1], "cuts", ocr_interval=1.0)
+    assert len(metas) == 3
+    assert len(calls) == 3, "the timer must not be vetoed by the perceptual hash"
