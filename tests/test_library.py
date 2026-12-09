@@ -45,6 +45,8 @@ def test_notes_are_appended_per_video_not_per_parameter_set():
     assert "gol del local" in a and "penalti fallado" in a and "otra cosa" not in a
     assert a.count("- `") == 2 and b.count("- `") == 1
     assert lib.note_path(key_a).parent == lib.NOTES_DIR
+    leftovers = [p for p in lib.NOTES_DIR.iterdir() if p.name.startswith(".lock")]
+    assert not leftovers, f"lock files must be removed: {leftovers}"
 
 
 def test_same_video_different_params_shares_one_memory():

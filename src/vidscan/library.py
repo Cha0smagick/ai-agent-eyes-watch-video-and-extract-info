@@ -48,7 +48,7 @@ def append_note(key: str, text: str, author: str = "") -> Path:
         raise VidscanError("empty note")
     NOTES_DIR.mkdir(parents=True, exist_ok=True)
     path = note_path(key)
-    with _lock(NOTES_DIR / f".lock-{key}", timeout=60):
+    with _lock(NOTES_DIR, timeout=60):  # one lock for the notes folder, not per file
         if not path.exists():
             _write(path, "# Notes\n\nFindings written by agents. Append-only.\n\n")
         stamp = time.strftime("%Y-%m-%d %H:%M")
