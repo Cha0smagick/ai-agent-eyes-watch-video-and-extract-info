@@ -204,7 +204,7 @@ def test_render_contains_the_expected_sections():
                                        "motion": 1.0, "camera": "still", "cuts": 0}]}
     md = render(pkg, "demo", "src", Path("out"))
     for expected in ("# demo", "## Activity (5 s windows)", "## Tracks",
-                     "## On-screen text (OCR)", "hola", "Cha0smagick Labs"):
+                     "## On-screen text (OCR)", "hola", "Globalcorp Company"):
         assert expected in md
 
 

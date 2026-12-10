@@ -91,7 +91,7 @@ def test_refresh_context_picks_up_a_new_note(tmp_path):
 
 def test_context_carries_the_credit_line():
     md = lib.build_context(_summary(), [], [_frame(0.5, [0])], "")
-    assert "Cha0smagick Labs" in md
+    assert "Globalcorp Company" in md
     assert len(md) <= lib.CONTEXT_BUDGET + 200
 
 

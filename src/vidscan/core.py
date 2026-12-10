@@ -722,7 +722,7 @@ def render(pkg: dict, title: str, source: str, outdir: Path) -> str:
             lines.append(f"\n_{len(texts) - 120} more lines in detections.jsonl_")
     lines += ["", f"Per-frame detections: `{outdir / 'detections.jsonl'}`",
               f"Frames: `{outdir / 'frames'}`",
-              "", "— vidscan · Cha0smagick Labs"]
+              "", "— vidscan · Globalcorp Company"]
     return "\n".join(lines)
 
 

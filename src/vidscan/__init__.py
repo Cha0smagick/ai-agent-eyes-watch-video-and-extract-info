@@ -1,6 +1,6 @@
 """vidscan — local, zero-token video perception for AI agents.
 
-Made by and for Cha0smagick Labs.
+Made by and for Globalcorp Company.
 """
 
 from .core import (

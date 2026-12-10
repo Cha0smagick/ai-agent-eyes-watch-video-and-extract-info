@@ -14,7 +14,7 @@ from .core import (HOME_DIR, MODEL_PATH, OUT_ROOT, VidscanError, __version__,
 
 def doctor() -> int:
     """Check every dependency. First thing to run when something fails."""
-    print(f"vidscan {__version__} · Cha0smagick Labs")
+    print(f"vidscan {__version__} · Globalcorp Company")
     ok = True
 
     def line(good: bool, label: str, detail: str = "") -> None:

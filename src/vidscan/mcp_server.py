@@ -20,7 +20,7 @@ from .core import (COCO, OUT_ROOT, VidscanError, __version__, ensure, hhmmss,
 
 srv = MCPServer(
     "vidscan",
-    title="vidscan — Cha0smagick Labs",
+    title="vidscan — Globalcorp Company",
     version=__version__,
     instructions=(
         "Local video perception, no API cost. Call video_index first for a link or file "

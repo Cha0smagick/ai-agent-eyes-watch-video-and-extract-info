@@ -12,10 +12,10 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Cha0smagick/ai-agent-eyes-watch-video-and-extract-info" alt="license: MIT"></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="python 3.10+">
   <img src="https://img.shields.io/badge/MCP-compatible-6E56CF" alt="MCP compatible">
-  <img src="https://img.shields.io/badge/made%20by-Cha0smagick%20Labs-F2B33D" alt="made by Cha0smagick Labs">
+  <img src="https://img.shields.io/badge/made%20by-Globalcorp%20Company-F2B33D" alt="made by Globalcorp Company">
 </p>
 
-<p align="center"><sub>Made by and for <strong>Cha0smagick Labs</strong>.</sub></p>
+<p align="center"><sub>Made by and for <strong>Globalcorp Company</strong>.</sub></p>
 
 Point it at a YouTube link or a local file. It tells you what objects and people appear,
 **where**, **when**, **which way they move**, and reads **on-screen text** (HUD, score,
@@ -375,4 +375,4 @@ will drop.
 
 ---
 
-<p align="center"><sub>Built by and for <strong>Cha0smagick Labs</strong>.</sub></p>
+<p align="center"><sub>Built by and for <strong>Globalcorp Company</strong>.</sub></p>
