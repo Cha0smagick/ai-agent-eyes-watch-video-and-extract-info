@@ -47,6 +47,8 @@ AIR_RISE = 0.04       # frame heights the feet or the board must rise to count a
 AIR_MIN_S = 0.25      # a real ollie lasts >0.3 s; anything shorter is a blob of frames
 AIR_MAX_S = 1.5       # nobody stays airborne for two seconds on flatground
 BOARD_RISE_MIN = 0.15 # no board leaving the ground, no trick: it was the camera moving
+POP_MAX = 2.0         # more than two body heights is a broken box, not a jump
+BOARD_RISE_MAX = 1.5  # above this the "board" being measured is not the board
 
 
 def ensure_pose_model() -> Path:
@@ -204,6 +206,7 @@ def segment(features: list[dict], fps: float) -> list[dict]:
             run = []
     return [a for a in attempts if a is not None
             and AIR_MIN_S <= a["air_s"] <= AIR_MAX_S
+            and a["pop"] <= POP_MAX and a["board_rise"] <= BOARD_RISE_MAX
             and (a["board_rise"] >= BOARD_RISE_MIN
                  # Wide shot: the board is a few pixels and the detector loses it. There
                  # the feet are the only witness, and a pop of half a body is a real jump.

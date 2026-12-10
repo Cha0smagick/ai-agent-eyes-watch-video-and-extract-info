@@ -17,14 +17,14 @@ def _feature(t, feet=0.80, board=0.84, ph=0.5, person=True, board_seen=True, asp
     return f
 
 
-def _air_sequence(frames=40, air_from=15, air_to=22, rise=0.25, fps=10.0):
+def _air_sequence(frames=40, air_from=15, air_to=22, rise=0.25, fps=10.0, ph=0.5):
     out = []
     for i in range(frames):
         t = i / fps
         if air_from <= i < air_to:
-            out.append(_feature(t, feet=0.80 - rise, board=0.84 - rise))
+            out.append(_feature(t, feet=0.80 - rise, board=0.84 - rise, ph=ph))
         else:
-            out.append(_feature(t))
+            out.append(_feature(t, ph=ph))
     return out
 
 
@@ -35,6 +35,12 @@ def test_segment_finds_one_attempt_with_its_air_time():
     assert a["air_s"] == pytest.approx(0.8, abs=0.15)
     assert a["pop"] > 0.3, a
     assert a["board_rise"] > 0.2, a
+
+
+def test_segment_drops_a_measurement_that_cannot_be_a_jump():
+    # A box that shrinks under the skater makes the pop explode: 2.5 body heights.
+    attempts = sk.segment(_air_sequence(rise=0.25, ph=0.05), 10.0)
+    assert attempts == []
 
 
 def test_segment_ignores_a_blink():
