@@ -15,13 +15,14 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections import Counter
 from pathlib import Path
 
 import cv2
 import numpy as np
 import onnxruntime as ort
 
-from .core import (HOME_DIR, VidscanError, _write, detect, detect_roi, hhmmss, load_model,
+from .core import (COCO, HOME_DIR, VidscanError, _write, detect, detect_roi, hhmmss, load_model,
                    _letterbox, probe, resolve)
 
 POSE_URL = "https://huggingface.co/Xenova/yolov8n-pose/resolve/main/onnx/model.onnx"
@@ -49,6 +50,7 @@ AIR_MAX_S = 1.5       # nobody stays airborne for two seconds on flatground
 BOARD_RISE_MIN = 0.15 # no board leaving the ground, no trick: it was the camera moving
 POP_MAX = 2.0         # more than two body heights is a broken box, not a jump
 BOARD_RISE_MAX = 1.5  # above this the "board" being measured is not the board
+EDGE_MIN_FRAC = 0.4   # share of the air phase with a long horizontal line in frame
 
 
 def ensure_pose_model() -> Path:
@@ -136,6 +138,61 @@ def _long_ball(d: dict) -> bool:
     """A 'sports ball' with a long box is the board, misread: it is never round."""
     x1, y1, x2, y2 = d["box"]
     return d["cls"] == SPORTS_BALL and max(1.0, x2 - x1) / max(1.0, y2 - y1) >= 2.0
+
+
+def edges(img: np.ndarray) -> tuple[int, float | None]:
+    """Long, near-horizontal lines: a rail or a ledge, measured rather than guessed.
+
+    Only segments at least 30% of the frame wide count, so banners and curbs drop out.
+    Returns (count, mean y in frame heights) so the caller can compare it with the
+    board's flight; None when there is no line at all.
+    """
+    h, w = img.shape[:2]
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    found = cv2.HoughLinesP(cv2.Canny(gray, 60, 160), 1, np.pi / 180,
+                            threshold=40, minLineLength=int(0.3 * w), maxLineGap=10)
+    if found is None:
+        return 0, None
+    ys = [(y1 + y2) / 2 for x1, y1, x2, y2 in found[:, 0]
+          if abs(y2 - y1) <= 0.06 * abs(x2 - x1) + 6]
+    if not ys:
+        return 0, None
+    return len(ys), float(np.mean(ys)) / h
+
+
+def _context(dets: list[dict], person: dict | None, w: int, h: int) -> list[str]:
+    """Classes of everything else near the skater. Kept as context, never as a verdict."""
+    if person is None:
+        return []
+    x1, y1, x2, y2 = person["box"]
+    ph = max(1.0, y2 - y1)
+    cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+    names = []
+    for d in dets:
+        if d["cls"] in WHITELIST:
+            continue
+        if abs(d["cx"] * w - cx) <= 1.5 * ph and abs(d["cy"] * h - cy) <= 1.5 * ph:
+            names.append(COCO[d["cls"]] if d["cls"] < len(COCO) else str(d["cls"]))
+    return names
+
+
+def _obstacle(travel: float, rise: float, edge_frac: float) -> tuple[str, dict]:
+    """Terrain family from what the attempt did, with the numbers that decided it.
+
+    COCO has no rail/ledge class, so this is inference: a slide travels along a line at a
+    steady height, a gap covers ground, a pop does neither. A bank or a transition would
+    need a ground reference the frame does not give, so it stays 'unknown' instead of
+    invented.
+    """
+    evidence = {"travel": round(travel, 3), "board_rise": round(rise, 3),
+                "edge_frac": round(edge_frac, 2)}
+    if edge_frac >= EDGE_MIN_FRAC and travel >= 0.02 and rise <= 0.4:
+        return "edge", evidence
+    if travel >= 0.25:
+        return "gap", evidence
+    if travel < 0.1 and edge_frac < EDGE_MIN_FRAC:
+        return "flat", evidence
+    return "unknown", evidence
 
 
 def _kpt(person: dict, idx: int) -> tuple[float, float, float] | None:
@@ -242,12 +299,20 @@ def _measure(features: list[dict], run: list[int], base_feet, base_board, fps: f
 
     xs = [f["board_x"] for f in seg if "board_x" in f]
     travel = round(float(abs(xs[-1] - xs[0])), 3) if len(xs) >= 2 else 0.0
+    rise = round(max(board_rises), 3) if board_rises else 0.0
+    edge_frac = sum(1 for f in seg if f.get("edges")) / len(seg)
+    edge_lines = max((f.get("edges", 0) for f in seg), default=0)
+    obstacle, evidence = _obstacle(travel, rise, edge_frac)
+    context = [{"cls": name, "frames": count}
+               for name, count in Counter(n for f in seg for n in f.get("ctx", [])).most_common(3)]
     return {"t0": t0, "t1": round(seg[-1]["t"], 3), "air_s": air_s,
-            "pop": pop, "board_rise": round(max(board_rises), 3) if board_rises else 0.0,
+            "pop": pop, "board_rise": rise,
             "travel": travel, "speed": round(travel / air_s, 2) if air_s else 0.0,
             "aspect_range": round(max(aspects) - min(aspects), 2) if aspects else 0.0,
             "board_turns": round(turns, 1),
             "board_seen": round(sum(1 for f in seg if f["board"]) / len(seg), 2),
+            "obstacle": obstacle, "obstacle_evidence": evidence,
+            "edge_lines": edge_lines, "context": context,
             "conf": round(float(np.mean([f.get("conf", 0.5) for f in seg])), 2)}
 
 
@@ -391,6 +456,9 @@ def run_skate(source: str, fps: float = 10.0, max_frames: int = 6000,
         prev_gray = gray
 
         row = frame_features(t, person, board, w, h)
+        edge_n, _ = edges(img)
+        row["edges"] = edge_n
+        row["ctx"] = _context(all_dets, person, w, h)
         # Everything in world coordinates: a camera tilt is not a jump.
         for key in ("feet", "board_y"):
             if key in row:
@@ -436,14 +504,15 @@ def _report(title, source, info, fps, frames, person_frames, board_frames, dropp
                   "would be guesses: fix the framing (board visible, closer) before trusting "
                   "anything below.", ""]
     lines += ["## Attempts", "",
-              "| # | at | air | pop (bodies) | board rise | travel | board turns | trick | conf |",
-              "|---|---|---|---|---|---|---|---|---|"]
+              "| # | at | air | pop (bodies) | board rise | travel | board turns | obstacle | trick | conf |",
+              "|---|---|---|---|---|---|---|---|---|---|"]
     if not attempts:
-        lines += ["| – | – | – | – | – | – | – | no attempt segmented | – |"]
+        lines += ["| – | – | – | – | – | – | – | – | no attempt segmented | – |"]
     for n, a in enumerate(attempts, 1):
         trick = a.get("trick") or "unlabelled"
         lines.append(f"| {n} | {hhmmss(a['t0'])} | {a['air_s']}s | {a['pop']} | {a['board_rise']} | "
-                     f"{a['travel']} | {a['board_turns']} | {trick} | {a.get('trick_conf', 0)} |")
+                     f"{a['travel']} | {a['board_turns']} | {a.get('obstacle', '—')} | {trick} | "
+                     f"{a.get('trick_conf', 0)} |")
     lines += ["", f"Labels taught: {len(labels)}"
                   + ("" if len(labels) >= 4 else
                      " (teach at least 4, across 2+ tricks, to get predictions)")
@@ -451,6 +520,13 @@ def _report(title, source, info, fps, frames, person_frames, board_frames, dropp
     lines += ["## What this can and cannot do", "",
               "- **Measures**, per attempt: air time, pop height, board rise, travel, and how much "
               "the board's projected shape turns over in the air.",
+              "- **Infers the terrain** from that motion: `edge` (travelled along a long horizontal "
+              "line at a steady height), `gap` (covered a quarter of the frame or more), `flat` "
+              "(a pop and nothing else). A bank or a transition needs a ground reference the frame "
+              "does not give, so it says `unknown` rather than invent it. COCO has no rail or ledge "
+              "class; the line count is the evidence, printed per attempt.",
+              "- **Keeps the context**: the classes seen near the skater are reported per attempt, "
+              "with no vote on what happened.",
               "- **Names** only what you taught it, by nearest neighbours in those measurements. "
               "It gets better as you label; it will say `unlabelled` when the evidence is weak.",
               "- **Cannot** tell apart two tricks with the same air profile and the same board "

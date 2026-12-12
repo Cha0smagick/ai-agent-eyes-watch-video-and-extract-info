@@ -123,6 +123,26 @@ def test_pick_board_accepts_a_long_sports_ball_but_not_a_round_one():
     assert sk._pick_board([round_ball], person, 1000) is None
 
 
+def test_obstacle_is_inferred_from_motion_and_lines():
+    # Travelling along a line at a steady height is a slide/grind, not a jump.
+    kind, ev = sk._obstacle(travel=0.06, rise=0.2, edge_frac=0.8)
+    assert kind == "edge" and ev["edge_frac"] == 0.8
+    # A quarter of the frame covered is a gap.
+    assert sk._obstacle(travel=0.3, rise=0.5, edge_frac=0.0)[0] == "gap"
+    # A pop in place is flat.
+    assert sk._obstacle(travel=0.01, rise=0.3, edge_frac=0.0)[0] == "flat"
+    # No evidence either way: it says so instead of guessing a bank.
+    assert sk._obstacle(travel=0.15, rise=0.5, edge_frac=0.1)[0] == "unknown"
+
+
+def test_report_lists_the_obstacle_column():
+    info = {"duration": 60.0, "width": 1280, "height": 720}
+    attempt = {"t0": 3.0, "t1": 3.6, "air_s": 0.6, "pop": 0.5, "board_rise": 0.4,
+               "travel": 0.05, "board_turns": 0.0, "obstacle": "edge"}
+    md = sk._report("clip", "src", info, 10.0, 600, 590, 300, 0, {}, [attempt], [])
+    assert "| obstacle |" in md and "| edge |" in md
+
+
 def test_report_keeps_the_giraffe_and_warns_when_the_board_is_missing():
     info = {"duration": 60.0, "width": 1280, "height": 720}
     md = sk._report("clip", "src", info, 10.0, 600, 590, 60, 12,
