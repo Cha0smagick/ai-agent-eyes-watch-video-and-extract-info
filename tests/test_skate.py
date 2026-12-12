@@ -129,8 +129,9 @@ def test_obstacle_is_inferred_from_motion_and_lines():
     assert kind == "edge" and ev["edge_frac"] == 0.8
     # A quarter of the frame covered is a gap.
     assert sk._obstacle(travel=0.3, rise=0.5, edge_frac=0.0)[0] == "gap"
-    # A pop in place is flat.
-    assert sk._obstacle(travel=0.01, rise=0.3, edge_frac=0.0)[0] == "flat"
+    # A pop in place: with a following camera this cannot be told from a slide, so the
+    # profile says unknown and leaves the call to the trick name.
+    assert sk._obstacle(travel=0.01, rise=0.3, edge_frac=0.0)[0] == "unknown"
     # No evidence either way: it says so instead of guessing a bank.
     assert sk._obstacle(travel=0.15, rise=0.5, edge_frac=0.1)[0] == "unknown"
 

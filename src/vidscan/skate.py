@@ -190,8 +190,8 @@ def _obstacle(travel: float, rise: float, edge_frac: float) -> tuple[str, dict]:
         return "edge", evidence
     if travel >= 0.25:
         return "gap", evidence
-    if travel < 0.1 and edge_frac < EDGE_MIN_FRAC:
-        return "flat", evidence
+    # No 'flat': with a camera that follows the skater the travel is always ~0, so this
+    # cannot tell a flatground pop from a slide. The trick name decides in the cross.
     return "unknown", evidence
 
 
