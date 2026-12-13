@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from collections import Counter
 from pathlib import Path
@@ -23,7 +24,7 @@ import numpy as np
 import onnxruntime as ort
 
 from .core import (COCO, HOME_DIR, VidscanError, _write, detect, detect_roi, hhmmss, load_model,
-                   _letterbox, probe, resolve)
+                   _letterbox, ocr_text, probe, resolve)
 
 POSE_URL = "https://huggingface.co/Xenova/yolov8n-pose/resolve/main/onnx/model.onnx"
 POSE_BYTES = 13_484_153
@@ -51,6 +52,7 @@ BOARD_RISE_MIN = 0.15 # no board leaving the ground, no trick: it was the camera
 POP_MAX = 2.0         # more than two body heights is a broken box, not a jump
 BOARD_RISE_MAX = 1.5  # above this the "board" being measured is not the board
 EDGE_MIN_FRAC = 0.4   # share of the air phase with a long horizontal line in frame
+PANEL_EVERY_S = 2.0   # one scoreboard read every two seconds: a skater's turn lasts a minute
 
 
 def ensure_pose_model() -> Path:
@@ -174,6 +176,32 @@ def _context(dets: list[dict], person: dict | None, w: int, h: int) -> list[str]
         if abs(d["cx"] * w - cx) <= 1.5 * ph and abs(d["cy"] * h - cy) <= 1.5 * ph:
             names.append(COCO[d["cls"]] if d["cls"] < len(COCO) else str(d["cls"]))
     return names
+
+
+def panel_name(ocr, img: np.ndarray, names: list[str]) -> str | None:
+    """Active skater from the scoreboard panel, matched against the event's surnames.
+
+    The panel is the only place the broadcast states who is on the course; the crop keeps
+    OCR cheap. Without a name list it returns nothing rather than guess a sponsor.
+    """
+    if not names:
+        return None
+    h, w = img.shape[:2]
+    text = ocr_text(ocr, img[0:int(h * 0.34), 0:int(w * 0.22)]).upper()
+    for name in names:
+        if name.upper() in text:
+            return name
+    return None
+
+
+def lower_third(ocr, img: np.ndarray) -> str | None:
+    """Trick name from the lower third: 'JAGGER EATON | USA | SWITCH BS LIPSLIDE'."""
+    h, w = img.shape[:2]
+    text = ocr_text(ocr, img[int(h * 0.86):h, int(w * 0.58):w])
+    parts = [p.strip() for p in text.split("|") if p.strip()]
+    if len(parts) >= 3 and re.fullmatch(r"[A-Z0-9 ]{4,}", parts[-1]):
+        return parts[-1]
+    return None
 
 
 def _obstacle(travel: float, rise: float, edge_frac: float) -> tuple[str, dict]:
@@ -404,7 +432,7 @@ def predict(attempts: list[dict], k: int = 3, min_examples: int = 4) -> list[dic
 
 def run_skate(source: str, fps: float = 10.0, max_frames: int = 6000,
               teach_label: tuple[str, float] | None = None, out: Path | None = None,
-              log=None) -> tuple[str, Path]:
+              names: list[str] | None = None, log=None) -> tuple[str, Path]:
     """Analyse a skate video: attempts with measurements, plus learned trick names."""
     if log is None:
         from .core import _log_noop
@@ -428,6 +456,10 @@ def run_skate(source: str, fps: float = 10.0, max_frames: int = 6000,
 
     det_sess, pose_sess = load_model(), load_pose_model()
     from .core import COCO, imread_bgr
+    ocr = None
+    if names:
+        from rapidocr_onnxruntime import RapidOCR
+        ocr = RapidOCR()
     features, raw_tracks = [], 0
     other: dict[str, int] = {}
     started = time.time()
@@ -468,6 +500,9 @@ def run_skate(source: str, fps: float = 10.0, max_frames: int = 6000,
         edge_n, _ = edges(img)
         row["edges"] = edge_n
         row["ctx"] = _context(all_dets, person, w, h)
+        if ocr is not None and i % max(1, int(round(fps * PANEL_EVERY_S))) == 0:
+            row["who"] = panel_name(ocr, img, names or [])
+            row["lower"] = lower_third(ocr, img)
         # Everything in world coordinates: a camera tilt is not a jump.
         for key in ("feet", "board_y"):
             if key in row:
@@ -481,6 +516,16 @@ def run_skate(source: str, fps: float = 10.0, max_frames: int = 6000,
     if teach_label:
         teach(outdir, teach_label[0], teach_label[1])
     attempts = predict(assign_labels(segment(features, fps), read_labels(outdir)))
+
+    # Skater and on-screen trick, from the graphics read during the pass.
+    for attempt in attempts:
+        window = [f for f in features if attempt["t0"] - 2 <= f["t"] <= attempt["t1"] + 3]
+        who = Counter(f["who"] for f in window if f.get("who"))
+        if who:
+            attempt["skater"] = who.most_common(1)[0][0]
+        low = Counter(f["lower"] for f in window if f.get("lower"))
+        if low:
+            attempt["trick_ocr"] = low.most_common(1)[0][0]
     dropped = max(0, raw_tracks - (person_frames + board_frames))
 
     md = _report(title, source, info, fps, len(features), person_frames, board_frames,
@@ -519,17 +564,17 @@ def _report(title, source, info, fps, frames, person_frames, board_frames, dropp
               f"**Landed {landed} · missed {missed} · unknown {unknown}.** Missed means the board "
               "did not come back under the skater within 1.2 s; it is not a judge score.",
               "",
-              "| # | at | air | pop (bodies) | board rise | travel | board turns | obstacle | landed | trick | conf |",
-              "|---|---|---|---|---|---|---|---|---|---|---|"]
+              "| # | at | skater | air | pop (bodies) | board rise | travel | board turns | obstacle | landed | trick | conf |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     if not attempts:
-        lines += ["| – | – | – | – | – | – | – | – | – | no attempt segmented | – |"]
+        lines += ["| – | – | – | – | – | – | – | – | – | – | no attempt segmented | – |"]
     for n, a in enumerate(attempts, 1):
-        trick = a.get("trick") or "unlabelled"
+        trick = a.get("trick") or a.get("trick_ocr") or "unlabelled"
         was = a.get("landed")
         landed_txt = "—" if was is None else ("yes" if was else "no")
-        lines.append(f"| {n} | {hhmmss(a['t0'])} | {a['air_s']}s | {a['pop']} | {a['board_rise']} | "
-                     f"{a['travel']} | {a['board_turns']} | {a.get('obstacle', '—')} | {landed_txt} | "
-                     f"{trick} | {a.get('trick_conf', 0)} |")
+        lines.append(f"| {n} | {hhmmss(a['t0'])} | {a.get('skater') or '—'} | {a['air_s']}s | {a['pop']} | "
+                     f"{a['board_rise']} | {a['travel']} | {a['board_turns']} | {a.get('obstacle', '—')} | "
+                     f"{landed_txt} | {trick} | {a.get('trick_conf', 0)} |")
     lines += ["", f"Labels taught: {len(labels)}"
                   + ("" if len(labels) >= 4 else
                      " (teach at least 4, across 2+ tricks, to get predictions)")

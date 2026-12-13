@@ -86,6 +86,8 @@ def main() -> int:
                     help="skate profile: attempts with air time and pop, plus learned trick names")
     ap.add_argument("--teach", metavar="TRICK@mm:ss",
                     help="label an attempt for the skate profile, e.g. 'kickflip@12.4'")
+    ap.add_argument("--names", metavar="A,B,C",
+                    help="event skater surnames, to read who is on course from the scoreboard")
     ap.add_argument("--note", metavar="TEXT", help="append a finding to notes.md and exit")
     ap.add_argument("--notes", action="store_true", help="print notes.md for the video")
     ap.add_argument("--library", action="store_true", help="print the shared library index")
@@ -130,7 +132,9 @@ def main() -> int:
                 label = (m.group(1), secs(m.group(2)))
             report, outdir = run_skate(args.source, fps=args.fps or 10.0,
                                        max_frames=args.max_frames, teach_label=label,
-                                       out=args.out, log=print)
+                                       out=args.out,
+                                       names=[n.strip() for n in (args.names or "").split(",") if n.strip()],
+                                       log=print)
             print(report)
             print(f"\n[skate] written to {outdir / 'skate.md'}")
             return 0
