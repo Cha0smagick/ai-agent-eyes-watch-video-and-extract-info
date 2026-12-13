@@ -218,6 +218,7 @@ def frame_features(t: float, person: dict | None, board: dict | None, w: int, h:
         row["hip"] = float(np.mean([p[1] for p in hips])) / h if hips else None
         row["lean"] = (float(np.mean([p[0] for p in shoulders])) / w
                        - float(np.mean([p[0] for p in hips])) / w) if (shoulders and hips) else 0.0
+        row["px"] = (x1 + x2) / 2 / w
         row["conf"] = person["conf"]
     if board:
         bx1, by1, bx2, by2 = board["box"]
@@ -303,6 +304,14 @@ def _measure(features: list[dict], run: list[int], base_feet, base_board, fps: f
     edge_frac = sum(1 for f in seg if f.get("edges")) / len(seg)
     edge_lines = max((f.get("edges", 0) for f in seg), default=0)
     obstacle, evidence = _obstacle(travel, rise, edge_frac)
+    # Landed: within 1.2 s after the air phase the board is back under this skater, near the
+    # feet and near the body. A bail leaves the board away from him or with no feet above it.
+    tail = features[run[-1] + 1:run[-1] + 1 + max(2, int(round(fps * 1.2)))]
+    pairs = [f for f in tail if "board_y" in f and "feet" in f and "px" in f]
+    landed = None
+    if pairs:
+        landed = any(abs(f["board_y"] - f["feet"]) <= 0.08
+                     and abs(f.get("board_x", f["px"]) - f["px"]) <= 0.06 for f in pairs)
     context = [{"cls": name, "frames": count}
                for name, count in Counter(n for f in seg for n in f.get("ctx", [])).most_common(3)]
     return {"t0": t0, "t1": round(seg[-1]["t"], 3), "air_s": air_s,
@@ -312,7 +321,7 @@ def _measure(features: list[dict], run: list[int], base_feet, base_board, fps: f
             "board_turns": round(turns, 1),
             "board_seen": round(sum(1 for f in seg if f["board"]) / len(seg), 2),
             "obstacle": obstacle, "obstacle_evidence": evidence,
-            "edge_lines": edge_lines, "context": context,
+            "edge_lines": edge_lines, "context": context, "landed": landed,
             "conf": round(float(np.mean([f.get("conf", 0.5) for f in seg])), 2)}
 
 
@@ -503,16 +512,24 @@ def _report(title, source, info, fps, frames, person_frames, board_frames, dropp
         lines += ["> The board is detected in less than a quarter of the frames. Trick calls "
                   "would be guesses: fix the framing (board visible, closer) before trusting "
                   "anything below.", ""]
+    landed = sum(1 for a in attempts if a.get("landed") is True)
+    missed = sum(1 for a in attempts if a.get("landed") is False)
+    unknown = len(attempts) - landed - missed
     lines += ["## Attempts", "",
-              "| # | at | air | pop (bodies) | board rise | travel | board turns | obstacle | trick | conf |",
-              "|---|---|---|---|---|---|---|---|---|---|"]
+              f"**Landed {landed} · missed {missed} · unknown {unknown}.** Missed means the board "
+              "did not come back under the skater within 1.2 s; it is not a judge score.",
+              "",
+              "| # | at | air | pop (bodies) | board rise | travel | board turns | obstacle | landed | trick | conf |",
+              "|---|---|---|---|---|---|---|---|---|---|---|"]
     if not attempts:
-        lines += ["| – | – | – | – | – | – | – | – | no attempt segmented | – |"]
+        lines += ["| – | – | – | – | – | – | – | – | – | no attempt segmented | – |"]
     for n, a in enumerate(attempts, 1):
         trick = a.get("trick") or "unlabelled"
+        was = a.get("landed")
+        landed_txt = "—" if was is None else ("yes" if was else "no")
         lines.append(f"| {n} | {hhmmss(a['t0'])} | {a['air_s']}s | {a['pop']} | {a['board_rise']} | "
-                     f"{a['travel']} | {a['board_turns']} | {a.get('obstacle', '—')} | {trick} | "
-                     f"{a.get('trick_conf', 0)} |")
+                     f"{a['travel']} | {a['board_turns']} | {a.get('obstacle', '—')} | {landed_txt} | "
+                     f"{trick} | {a.get('trick_conf', 0)} |")
     lines += ["", f"Labels taught: {len(labels)}"
                   + ("" if len(labels) >= 4 else
                      " (teach at least 4, across 2+ tricks, to get predictions)")

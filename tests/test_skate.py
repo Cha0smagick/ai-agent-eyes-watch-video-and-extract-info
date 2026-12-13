@@ -9,7 +9,7 @@ import vidscan.skate as sk
 
 
 def _feature(t, feet=0.80, board=0.84, ph=0.5, person=True, board_seen=True, aspect=3.0, x=0.5):
-    f = {"t": t, "person": person, "board": board_seen, "ph": ph, "conf": 0.9}
+    f = {"t": t, "person": person, "board": board_seen, "ph": ph, "conf": 0.9, "px": 0.5}
     if person:
         f["feet"] = feet
     if board_seen:
@@ -142,6 +142,28 @@ def test_report_lists_the_obstacle_column():
                "travel": 0.05, "board_turns": 0.0, "obstacle": "edge"}
     md = sk._report("clip", "src", info, 10.0, 600, 590, 300, 0, {}, [attempt], [])
     assert "| obstacle |" in md and "| edge |" in md
+
+
+def test_landed_is_measured_from_the_board_coming_back():
+    back = _air_sequence()
+    for f in back[22:]:
+        f["board_x"] = 0.5
+        f["board_y"] = f["feet"] + 0.02
+    assert sk.segment(back, 10.0)[0]["landed"] is True
+
+    away = _air_sequence()
+    for f in away[22:]:
+        f["board_x"] = 0.9  # the board slid away: a bail
+    assert sk.segment(away, 10.0)[0]["landed"] is False
+
+
+def test_report_separates_landed_from_missed():
+    info = {"duration": 60.0, "width": 1280, "height": 720}
+    base = {"t0": 3.0, "t1": 3.6, "air_s": 0.6, "pop": 0.5, "board_rise": 0.4,
+            "travel": 0.05, "board_turns": 0.0, "obstacle": "flat"}
+    md = sk._report("clip", "src", info, 10.0, 600, 590, 300, 0, {},
+                    [{**base, "landed": True}, {**base, "t0": 9.0, "landed": False}], [])
+    assert "Landed 1" in md and "missed 1" in md
 
 
 def test_report_keeps_the_giraffe_and_warns_when_the_board_is_missing():
