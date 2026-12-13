@@ -53,6 +53,7 @@ POP_MAX = 2.0         # more than two body heights is a broken box, not a jump
 BOARD_RISE_MAX = 1.5  # above this the "board" being measured is not the board
 EDGE_MIN_FRAC = 0.4   # share of the air phase with a long horizontal line in frame
 PANEL_EVERY_S = 2.0   # one scoreboard read every two seconds: a skater's turn lasts a minute
+EDGES = False         # Hough per frame doubled the runtime and could not tell edge from flat
 
 
 def ensure_pose_model() -> Path:
@@ -178,6 +179,15 @@ def _context(dets: list[dict], person: dict | None, w: int, h: int) -> list[str]
     return names
 
 
+def _shrink(img: np.ndarray, width: int = 200) -> np.ndarray:
+    """OCR only needs legible text, not pixels: a smaller crop is read ~3x faster."""
+    h, w = img.shape[:2]
+    if w <= width:
+        return img
+    scale = width / w
+    return cv2.resize(img, (width, max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+
+
 def panel_name(ocr, img: np.ndarray, names: list[str]) -> str | None:
     """Active skater from the scoreboard panel, matched against the event's surnames.
 
@@ -187,21 +197,39 @@ def panel_name(ocr, img: np.ndarray, names: list[str]) -> str | None:
     if not names:
         return None
     h, w = img.shape[:2]
-    text = ocr_text(ocr, img[0:int(h * 0.34), 0:int(w * 0.22)]).upper()
+    text = ocr_text(ocr, _shrink(img[0:int(h * 0.34), 0:int(w * 0.22)])).upper()
     for name in names:
         if name.upper() in text:
             return name
     return None
 
 
-def lower_third(ocr, img: np.ndarray) -> str | None:
-    """Trick name from the lower third: 'JAGGER EATON | USA | SWITCH BS LIPSLIDE'."""
+COUNTRIES = {"USA", "JPN", "KOR", "POR", "FRA", "BRA", "GBR", "AUS", "ESP", "ITA", "NED", "CAN"}
+
+
+def lower_third(ocr, img: np.ndarray, names: list[str]) -> tuple[str | None, str | None]:
+    """Name and trick from the lower third: 'SLS | JAGGER EATON | USA | SWITCH BS LIPSLIDE'.
+
+    The graphic names the skater the trick belongs to, so it beats the scoreboard panel,
+    which lags one turn behind. OCR glues the name ('JAGGEREATON'), so it is matched
+    against the roster instead of by position.
+    """
     h, w = img.shape[:2]
-    text = ocr_text(ocr, img[int(h * 0.86):h, int(w * 0.58):w])
+    text = ocr_text(ocr, _shrink(img[int(h * 0.84):h, int(w * 0.50):w], 320))
+    flat = text.upper().replace(" ", "")
+    who = next((n for n in names if n.upper().replace(" ", "") in flat), None)
     parts = [p.strip() for p in text.split("|") if p.strip()]
-    if len(parts) >= 3 and re.fullmatch(r"[A-Z0-9 ]{4,}", parts[-1]):
-        return parts[-1]
-    return None
+    trick = None
+    for part in reversed(parts):
+        up = part.upper().replace(" ", "")
+        if up in COUNTRIES or len(part) < 4:
+            continue
+        if who and who.upper().replace(" ", "") in up:
+            continue
+        if re.fullmatch(r"[A-Z0-9 ]{4,}", part):
+            trick = part
+            break
+    return who, trick
 
 
 def _obstacle(travel: float, rise: float, edge_frac: float) -> tuple[str, dict]:
@@ -430,6 +458,47 @@ def predict(attempts: list[dict], k: int = 3, min_examples: int = 4) -> list[dic
     return attempts
 
 
+PANEL_FILE = "panel.json"
+
+def run_panel(source: str, fps: float = 0.1, out: Path | None = None,
+              names: list[str] | None = None, log=None) -> tuple[str, Path]:
+    """Solo los grÃ¡ficos: quiÃ©n estÃ¡ en pista y quÃ© truco dice el rÃ³tulo, sin YOLO ni pose.
+
+    Es el pase barato: a 0,5 fps dos recortes por frame cuestan minutos, no media hora.
+    Se une a los intentos ya medidos por tiempo.
+    """
+    if log is None:
+        from .core import _log_noop
+        log = _log_noop
+    path, title, _ = resolve(source, log)
+    from .core import imread_bgr, outdir_for, resolve_params, sample
+    params = resolve_params({"fps": fps, "dense": 0.0, "ocr": "off", "max_frames": 100000})
+    outdir = Path(out) if out else outdir_for(title, path, 0.0, None, params)
+    outdir.mkdir(parents=True, exist_ok=True)
+    scrub = outdir / "_panel"
+    files = sample(path, scrub, fps, 0.0, None, 1280)
+    from rapidocr_onnxruntime import RapidOCR
+    ocr = RapidOCR()
+    rows = []
+    for i, f in enumerate(files):
+        img = imread_bgr(f)
+        if img is None:
+            continue
+        who_lower, trick = lower_third(ocr, img, names or [])
+        rows.append({"t": round((i + 0.5) / fps, 2),
+                     "who": panel_name(ocr, img, names or []),
+                     "lower_who": who_lower,
+                     "trick": trick})
+        if i and i % 500 == 0:
+            log(f"[panel] {i}/{len(files)}")
+    _write(outdir / PANEL_FILE, json.dumps(rows, ensure_ascii=False))
+    import shutil
+    shutil.rmtree(scrub, ignore_errors=True)
+    read = sum(1 for r in rows if r["who"])
+    log(f"[panel] {len(rows)} lecturas, {read} con nombre")
+    return f"{len(rows)} lecturas, {read} con nombre", outdir
+
+
 def run_skate(source: str, fps: float = 10.0, max_frames: int = 6000,
               teach_label: tuple[str, float] | None = None, out: Path | None = None,
               names: list[str] | None = None, log=None) -> tuple[str, Path]:
@@ -497,12 +566,13 @@ def run_skate(source: str, fps: float = 10.0, max_frames: int = 6000,
         prev_gray = gray
 
         row = frame_features(t, person, board, w, h)
-        edge_n, _ = edges(img)
-        row["edges"] = edge_n
+        row["edges"] = edges(img)[0] if EDGES else 0
         row["ctx"] = _context(all_dets, person, w, h)
         if ocr is not None and i % max(1, int(round(fps * PANEL_EVERY_S))) == 0:
             row["who"] = panel_name(ocr, img, names or [])
-            row["lower"] = lower_third(ocr, img)
+            who_lower, trick_lower = lower_third(ocr, img, names or [])
+            row["lower"] = trick_lower
+            row["lower_who"] = who_lower
         # Everything in world coordinates: a camera tilt is not a jump.
         for key in ("feet", "board_y"):
             if key in row:
@@ -520,12 +590,25 @@ def run_skate(source: str, fps: float = 10.0, max_frames: int = 6000,
     # Skater and on-screen trick, from the graphics read during the pass.
     for attempt in attempts:
         window = [f for f in features if attempt["t0"] - 2 <= f["t"] <= attempt["t1"] + 3]
+        low_who = Counter(f["lower_who"] for f in window if f.get("lower_who"))
         who = Counter(f["who"] for f in window if f.get("who"))
-        if who:
+        if low_who:
+            attempt["skater"] = low_who.most_common(1)[0][0]
+        elif who:
             attempt["skater"] = who.most_common(1)[0][0]
         low = Counter(f["lower"] for f in window if f.get("lower"))
         if low:
             attempt["trick_ocr"] = low.most_common(1)[0][0]
+
+    # Huecos: si en Â±90 s solo se vio un nombre, ese es el skater; con dos, no se toca.
+    seen = sorted((a["t0"], a["skater"]) for a in attempts if a.get("skater"))
+    for attempt in attempts:
+        if attempt.get("skater"):
+            continue
+        near = {name for t, name in seen if abs(t - attempt["t0"]) <= 90}
+        if len(near) == 1:
+            attempt["skater"] = near.pop()
+            attempt["skater_source"] = "nearest-unique"
     dropped = max(0, raw_tracks - (person_frames + board_frames))
 
     md = _report(title, source, info, fps, len(features), person_frames, board_frames,
@@ -541,12 +624,12 @@ def run_skate(source: str, fps: float = 10.0, max_frames: int = 6000,
 def _report(title, source, info, fps, frames, person_frames, board_frames, dropped,
             other: dict[str, int], attempts, labels) -> str:
     pct = (lambda n: f"{round(100 * n / max(1, frames))}%")
-    lines = [f"# skate · {title}", "",
-             f"{hhmmss(info['duration'])} · analysed at {fps:.1f} fps · {frames} frames · "
+    lines = [f"# skate Â· {title}", "",
+             f"{hhmmss(info['duration'])} Â· analysed at {fps:.1f} fps Â· {frames} frames Â· "
              f"source: {source}", "",
              f"**Detection coverage:** skater {pct(person_frames)}, board {pct(board_frames)}.",
              f"**Other detections kept:** {sum(other.values())} boxes across "
-             f"{len(other)} classes — nothing is thrown away, it just does not feed the "
+             f"{len(other)} classes â€” nothing is thrown away, it just does not feed the "
              f"attempt maths.", ""]
     if other:
         lines += ["| other object | detections | why it is here |", "|---|---|---|"]
@@ -561,19 +644,19 @@ def _report(title, source, info, fps, frames, person_frames, board_frames, dropp
     missed = sum(1 for a in attempts if a.get("landed") is False)
     unknown = len(attempts) - landed - missed
     lines += ["## Attempts", "",
-              f"**Landed {landed} · missed {missed} · unknown {unknown}.** Missed means the board "
+              f"**Landed {landed} Â· missed {missed} Â· unknown {unknown}.** Missed means the board "
               "did not come back under the skater within 1.2 s; it is not a judge score.",
               "",
               "| # | at | skater | air | pop (bodies) | board rise | travel | board turns | obstacle | landed | trick | conf |",
               "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     if not attempts:
-        lines += ["| – | – | – | – | – | – | – | – | – | – | no attempt segmented | – |"]
+        lines += ["| â€“ | â€“ | â€“ | â€“ | â€“ | â€“ | â€“ | â€“ | â€“ | â€“ | no attempt segmented | â€“ |"]
     for n, a in enumerate(attempts, 1):
         trick = a.get("trick") or a.get("trick_ocr") or "unlabelled"
         was = a.get("landed")
-        landed_txt = "—" if was is None else ("yes" if was else "no")
-        lines.append(f"| {n} | {hhmmss(a['t0'])} | {a.get('skater') or '—'} | {a['air_s']}s | {a['pop']} | "
-                     f"{a['board_rise']} | {a['travel']} | {a['board_turns']} | {a.get('obstacle', '—')} | "
+        landed_txt = "â€”" if was is None else ("yes" if was else "no")
+        lines.append(f"| {n} | {hhmmss(a['t0'])} | {a.get('skater') or 'â€”'} | {a['air_s']}s | {a['pop']} | "
+                     f"{a['board_rise']} | {a['travel']} | {a['board_turns']} | {a.get('obstacle', 'â€”')} | "
                      f"{landed_txt} | {trick} | {a.get('trick_conf', 0)} |")
     lines += ["", f"Labels taught: {len(labels)}"
                   + ("" if len(labels) >= 4 else
@@ -597,3 +680,5 @@ def _report(title, source, info, fps, frames, person_frames, board_frames, dropp
               "- **Do not** use the generic tracker for trick counts; that is why this profile "
               "exists.", ""]
     return "\n".join(lines)
+
+

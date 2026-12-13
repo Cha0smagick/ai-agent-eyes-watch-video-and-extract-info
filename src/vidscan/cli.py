@@ -14,7 +14,7 @@ from .core import (HOME_DIR, MODEL_PATH, OUT_ROOT, VidscanError, __version__,
 
 def doctor() -> int:
     """Check every dependency. First thing to run when something fails."""
-    print(f"vidscan {__version__} · Globalcorp Company")
+    print(f"vidscan {__version__} Â· Globalcorp Company")
     ok = True
 
     def line(good: bool, label: str, detail: str = "") -> None:
@@ -84,6 +84,8 @@ def main() -> int:
                     help="print context.md (compact digest to paste as context) and exit")
     ap.add_argument("--skate", action="store_true",
                     help="skate profile: attempts with air time and pop, plus learned trick names")
+    ap.add_argument("--panel", action="store_true",
+                    help="only the broadcast graphics: who is on course and the trick label")
     ap.add_argument("--teach", metavar="TRICK@mm:ss",
                     help="label an attempt for the skate profile, e.g. 'kickflip@12.4'")
     ap.add_argument("--names", metavar="A,B,C",
@@ -113,7 +115,7 @@ def main() -> int:
             print("nothing in the library matches that")
             return 1
         for h in hits:
-            print(f"{h['title']} · {hhmmss(h['duration'])} · {h['cuts']} cuts · {h['folder']}")
+            print(f"{h['title']} Â· {hhmmss(h['duration'])} Â· {h['cuts']} cuts Â· {h['folder']}")
             for line in h.get("note_matches", []):
                 print(f"    {line.strip()}")
         return 0
@@ -121,6 +123,14 @@ def main() -> int:
         ap.print_help()
         return 2
     try:
+        if args.panel:
+            from .skate import run_panel
+            summary, outdir = run_panel(args.source, fps=0.1, out=args.out,
+                                        names=[n.strip() for n in (args.names or "").split(",") if n.strip()],
+                                        log=print)
+            print(summary)
+            print(f"\n[panel] written to {outdir / 'panel.json'}")
+            return 0
         if args.skate or args.teach:
             from .skate import run_skate
             label = None
@@ -148,11 +158,11 @@ def main() -> int:
             if args.note:
                 author = os.environ.get("OPENCODE_AGENT", "")
                 path = append_note(key, args.note, author)
-                print(f"nota añadida a {path}")
+                print(f"nota aÃ±adida a {path}")
                 rebuild_library()
                 return 0
             if args.notes:
-                print(read_notes(key) or f"sin notas todavía: {note_path(key)}")
+                print(read_notes(key) or f"sin notas todavÃ­a: {note_path(key)}")
                 return 0
             print(refresh_context(outdir))
             return 0
@@ -172,3 +182,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
