@@ -188,20 +188,30 @@ def _shrink(img: np.ndarray, width: int = 200) -> np.ndarray:
     return cv2.resize(img, (width, max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
 
 
-def panel_name(ocr, img: np.ndarray, names: list[str]) -> str | None:
-    """Active skater from the scoreboard panel, matched against the event's surnames.
+def _match_name(text: str, names: list[str]) -> str | None:
+    """Un nombre cuenta si TODOS sus tokens (>=3 letras) están en el texto.
 
-    The panel is the only place the broadcast states who is on the course; the crop keeps
-    OCR cheap. Without a name list it returns nothing rather than guess a sponsor.
+    El panel parte nombre y apellido en bloques distintos, así que la cadena pegada no
+    aparece; exigir los dos tokens evita el error de apellido suelto ('GUSTAVO' es nombre
+    de pila de uno y apellido de otro). Gana el nombre con más tokens.
     """
+    flat = re.sub(r"[^A-Z]", "", text.upper())
+    best: tuple[str, int] | None = None
+    for name in names:
+        tokens = [t for t in re.sub(r"[^A-Z ]", " ", name.upper()).split() if len(t) >= 3]
+        if len(tokens) >= 2 and all(t in flat for t in tokens):
+            if best is None or len(tokens) > best[1]:
+                best = (name, len(tokens))
+    return best[0] if best else None
+
+
+def panel_name(ocr, img: np.ndarray, names: list[str]) -> str | None:
+    """Active skater from the scoreboard panel: first and last name both present."""
     if not names:
         return None
     h, w = img.shape[:2]
-    text = ocr_text(ocr, _shrink(img[0:int(h * 0.34), 0:int(w * 0.22)])).upper()
-    for name in names:
-        if name.upper() in text:
-            return name
-    return None
+    text = ocr_text(ocr, _shrink(img[0:int(h * 0.34), 0:int(w * 0.22)]))
+    return _match_name(text, names)
 
 
 COUNTRIES = {"USA", "JPN", "KOR", "POR", "FRA", "BRA", "GBR", "AUS", "ESP", "ITA", "NED", "CAN"}
@@ -216,8 +226,7 @@ def lower_third(ocr, img: np.ndarray, names: list[str]) -> tuple[str | None, str
     """
     h, w = img.shape[:2]
     text = ocr_text(ocr, _shrink(img[int(h * 0.84):h, int(w * 0.50):w], 320))
-    flat = text.upper().replace(" ", "")
-    who = next((n for n in names if n.upper().replace(" ", "") in flat), None)
+    who = _match_name(text, names)
     parts = [p.strip() for p in text.split("|") if p.strip()]
     trick = None
     for part in reversed(parts):
